@@ -4,8 +4,23 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# Phase 2 placeholder. GPUI is alpha (zed-industries/zed only, no crates.io release),
-# so this crate is empty until upstream is stable.
+[[bin]]
+name = "defiboard-gpui"
+path = "src/main.rs"
 
 [dependencies]
 defiboard-core.workspace = true
+defiboard-prices.workspace = true
+defiboard-protocols.workspace = true
+
+# `runtime_shaders` compiles Metal shaders at runtime instead of at build time,
+# so we don't need the (multi-GB) Metal Toolchain installed just to build.
+gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+
+solana-sdk.workspace = true
+tokio.workspace = true
+futures.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
