@@ -1,0 +1,461 @@
+<!doctype html>
+<!--
+  defiboard ⇄ Turnkey passkey bridge.
+
+  This page is served from `http://127.0.0.1:62912/turnkey-auth` by the gateway
+  binary. It drives Turnkey's `@turnkey/core` SDK to authenticate the user with
+  a passkey via Turnkey's Auth Proxy, then bootstraps a long-lived P-256 API
+  key bound to the user's sub-organization. That keypair gets POSTed back to
+  the gateway, which stores it in the system keyring. The Rust CLI subsequently
+  uses it as a `solana-keychain::TurnkeySigner` exactly like the existing
+  manual-API-key path — passkey is just the bootstrap, the steady state is a
+  conventional Turnkey API key with the user's own passkey-protected sub-org
+  as the only thing that can revoke it.
+
+  Why this design (vs. extracting a session keypair):
+  - `@turnkey/core` generates session keypairs as non-extractable CryptoKeys, so
+    we CAN'T pull the private key out of the browser. Trying would require
+    bypassing the SDK entirely (lower-level @turnkey/http + webauthn-stamper),
+    which works but is a lot more code and easier to get wrong.
+  - Instead we let the SDK do what it does — authenticate the user, create a
+    sub-org — and ride that authenticated state to provision our own P-256
+    keypair via `fetchOrCreateP256ApiKeyUser`. That keypair we generated; we
+    own it; it goes back to the CLI.
+
+  Status: written based on the SDK's TypeScript type definitions. UNTESTED in
+  a real browser. Expect at least one round of "user runs, sees error, pastes
+  back, we fix." Look for the [DEBUG] panel at the bottom of the page for
+  paste-back-friendly errors.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>defiboard — sign in with Turnkey passkey</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    background: #0b0d12;
+    color: #d6d8df;
+    margin: 0;
+    padding: 2em;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  main {
+    max-width: 30em;
+    width: 100%;
+    background: #14171f;
+    border: 1px solid #232734;
+    border-radius: 12px;
+    padding: 2em;
+  }
+  h1 { margin: 0 0 .4em 0; font-size: 1.4em; color: #fff; }
+  p { line-height: 1.55; color: #9aa0aa; }
+  button {
+    width: 100%; margin-top: 1.2em;
+    padding: .85em 1em;
+    background: #4f46e5; color: #fff;
+    border: 0; border-radius: 8px;
+    font-size: 1em; font-weight: 600;
+    cursor: pointer;
+  }
+  button:hover { background: #6358ea; }
+  button[disabled] { opacity: .5; cursor: progress; }
+  .status { margin-top: 1em; min-height: 1.5em; font-size: .9em; }
+  .ok { color: #4ade80; }
+  .err { color: #f87171; }
+  .muted { color: #6d717b; font-size: .85em; }
+  details { margin-top: 1.2em; }
+  summary { cursor: pointer; color: #6d717b; font-size: .85em; }
+  pre {
+    margin: .5em 0 0 0;
+    background: #0b0d12;
+    border: 1px solid #232734;
+    border-radius: 6px;
+    padding: .75em;
+    font-size: .72em;
+    overflow-x: auto;
+    color: #9aa0aa;
+    max-height: 24em;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  .step { color: #6d717b; font-size: .8em; margin-top: .3em; }
+  .step.active { color: #c0c6d4; }
+  .step.done::before { content: "✓ "; color: #4ade80; }
+  .step.fail::before { content: "✗ "; color: #f87171; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Sign in to defiboard</h1>
+  <p>Authenticate with your passkey. defiboard will then provision a long-lived
+     P-256 signing key, scoped to your Turnkey sub-organization, that the CLI
+     can use to sign Solana transactions. Your Solana private key stays in
+     Turnkey's HSM — only your sub-org's passkey can revoke this credential.</p>
+
+  <div id="steps">
+    <div class="step" data-step="init">Load Turnkey SDK</div>
+    <div class="step" data-step="login">Authenticate with passkey</div>
+    <div class="step" data-step="apikey">Provision defiboard signing key</div>
+    <div class="step" data-step="wallet">Discover Solana wallet</div>
+    <div class="step" data-step="post">Hand off to defiboard CLI</div>
+  </div>
+
+  <button id="go">Sign in with passkey</button>
+  <div class="status" id="status"></div>
+
+  <details>
+    <summary>[DEBUG] Show details</summary>
+    <pre id="debug">params:</pre>
+  </details>
+</main>
+
+<script type="module">
+  // -------------------- bring in @turnkey/core via ESM CDN --------------------
+  // Both esm.sh and jsdelivr serve npm packages as ESM. We try a few sources
+  // because either may be blocked by network / corporate proxy / DNS.
+  // Each candidate URL is tried in order; first one that fully loads wins.
+  //
+  // If ALL fail, we surface the actual fetch errors in the [DEBUG] panel so
+  // you can see exactly which URL the browser can't reach.
+  const sdkCandidates = [
+    'https://cdn.jsdelivr.net/npm/@turnkey/core@2.0.0/+esm',
+    'https://esm.sh/@turnkey/core@2.0.0',
+    'https://unpkg.com/@turnkey/core@2.0.0?module',
+  ];
+  let Turnkey, sdkErrors = [];
+  for (const url of sdkCandidates) {
+    try {
+      Turnkey = await import(url);
+      console.log('SDK loaded from', url);
+      break;
+    } catch (e) {
+      const msg = `${url} → ${e?.message || e}`;
+      console.warn('SDK load failed:', msg);
+      sdkErrors.push(msg);
+    }
+  }
+  if (!Turnkey) {
+    const $s = document.getElementById('status');
+    const $d = document.getElementById('debug');
+    $s.textContent = 'Could not load @turnkey/core from any CDN. See [DEBUG] for details.';
+    $s.className = 'status err';
+    $d.textContent += '\n\nSDK load failures:\n' + sdkErrors.join('\n');
+    throw new Error('all SDK CDN candidates failed');
+  }
+
+  const params = new URLSearchParams(window.location.search);
+  const state = params.get('state');
+  // `callback` is the FULL URL to POST results back to. When this page is
+  // served from Cloudflare Pages on a real domain (e.g. defiboard.davirain.xyz),
+  // the gateway sets `callback=http://localhost:62912/turnkey-callback`.
+  // (Older versions of the gateway sent `base_url` — accept that as a
+  // fallback for now so a stale binary doesn't break.)
+  const callback = params.get('callback')
+    || (params.get('base_url') && (params.get('base_url') + '/turnkey-callback'))
+    || '';
+  const orgId = params.get('org_id');
+  const authProxyConfigId = params.get('auth_proxy_config_id');
+  const expiresIn = parseInt(params.get('expires_in') || '1800', 10);
+  // rpId = the hostname the page is currently served from. For Cloudflare Pages
+  // this is `defiboard.davirain.xyz`; for the legacy localhost serve it's
+  // `localhost`. WebAuthn binds credentials to this value, so it MUST match
+  // wherever this HTML lives.
+  const rpId = window.location.hostname;
+
+  // ---------------- DOM helpers ----------------
+  const $status = document.getElementById('status');
+  const $debug = document.getElementById('debug');
+  const $go = document.getElementById('go');
+
+  function setStatus(msg, cls) {
+    $status.textContent = msg;
+    $status.className = 'status ' + (cls || '');
+  }
+  function log(label, obj) {
+    let line = `${label}: ` + (typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2));
+    $debug.textContent += '\n' + line;
+  }
+  function mark(step, cls) {
+    document.querySelectorAll(`.step[data-step="${step}"]`).forEach(el => {
+      el.classList.remove('active', 'done', 'fail');
+      el.classList.add(cls);
+    });
+  }
+
+  log('params', { state, callback, orgId, authProxyConfigId, expiresIn, rpId });
+
+  // Monkey-patch fetch so we capture every outgoing call. The SDK wraps
+  // server errors in TurnkeyError, so seeing the raw response body is the
+  // only way to know what Turnkey actually said.
+  const origFetch = window.fetch;
+  window.fetch = async function (input, init) {
+    const url = typeof input === 'string' ? input : (input?.url || '<unknown>');
+    const method = (init?.method || 'GET').toUpperCase();
+    let bodyPreview = '';
+    if (init?.body) {
+      try {
+        const s = typeof init.body === 'string' ? init.body : JSON.stringify(init.body);
+        bodyPreview = s.slice(0, 400);
+      } catch (_) {}
+    }
+    log(`→ ${method} ${url}`, bodyPreview ? `body: ${bodyPreview}` : '(no body)');
+    try {
+      const resp = await origFetch(input, init);
+      // Clone so we can read the body without consuming it.
+      const clone = resp.clone();
+      let text = '';
+      try { text = await clone.text(); } catch (_) {}
+      log(`← ${resp.status} ${url}`, text.slice(0, 600));
+      return resp;
+    } catch (e) {
+      log(`✗ ${method} ${url}`, String(e?.message || e));
+      throw e;
+    }
+  };
+
+  if (!state || !callback || !orgId || !authProxyConfigId) {
+    setStatus('Missing required URL params (state, callback, org_id, auth_proxy_config_id).', 'err');
+    $go.disabled = true;
+  }
+
+  // ---------------- crypto helpers ----------------
+
+  // Generate an EXTRACTABLE P-256 keypair. Note: Turnkey expects the public key
+  // in compressed SEC1 format (33 bytes -> 66 hex chars). The private key goes
+  // out as PKCS8 DER hex — but solana-keychain wants the raw 32-byte scalar.
+  // We export raw private scalar from the JWK encoding.
+  async function genApiKeyPair() {
+    const kp = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      true,
+      ['sign', 'verify']
+    );
+    const pubJwk = await crypto.subtle.exportKey('jwk', kp.publicKey);
+    const privJwk = await crypto.subtle.exportKey('jwk', kp.privateKey);
+
+    // Compressed pubkey (33 bytes): 0x02/0x03 prefix + X coordinate.
+    const xBytes = b64UrlToBytes(pubJwk.x);
+    const yBytes = b64UrlToBytes(pubJwk.y);
+    const prefix = (yBytes[yBytes.length - 1] & 1) === 0 ? 0x02 : 0x03;
+    const compressed = new Uint8Array(33);
+    compressed[0] = prefix;
+    compressed.set(xBytes, 1);
+
+    const dBytes = b64UrlToBytes(privJwk.d);
+    return {
+      publicKeyHex: bytesToHex(compressed),
+      privateKeyHex: bytesToHex(dBytes),
+    };
+  }
+
+  function bytesToHex(u8) {
+    return Array.from(u8, b => b.toString(16).padStart(2, '0')).join('');
+  }
+  function b64UrlToBytes(s) {
+    // base64url to Uint8Array
+    const b64 = s.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64.length % 4 ? '='.repeat(4 - (b64.length % 4)) : '';
+    const bin = atob(b64 + pad);
+    const u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    return u8;
+  }
+
+  // Decode the JSON payload from a JWT (no signature verification — Turnkey
+  // verifies its own JWT; we just need the claims).
+  function decodeJwtPayload(jwt) {
+    const parts = jwt.split('.');
+    if (parts.length < 2) throw new Error('not a JWT');
+    const bytes = b64UrlToBytes(parts[1]);
+    return JSON.parse(new TextDecoder().decode(bytes));
+  }
+
+  // ---------------- main flow ----------------
+
+  $go.addEventListener('click', async () => {
+    $go.disabled = true;
+    setStatus('Working…');
+
+    let client, session, user, apiKeyPair, walletPubkey, subOrgId;
+
+    try {
+      // ----- 1. Init SDK -----
+      mark('init', 'active');
+      // rpId is whatever hostname this page is served from. Production:
+      // `defiboard.davirain.xyz`. Dev/legacy: `localhost`. The credential
+      // becomes bound to this rpId for life — passkeys created here are
+      // ONLY usable from this same origin in the future.
+      client = new Turnkey.TurnkeyClient({
+        organizationId: orgId,
+        authProxyConfigId,
+        passkeyConfig: { rpId },
+      });
+      await client.init();
+      mark('init', 'done');
+
+      // ----- 2. loginWithPasskey, falling back to signUpWithPasskey -----
+      mark('login', 'active');
+      setStatus('Touch your passkey to authenticate…');
+      let authResult;
+      try {
+        authResult = await client.loginWithPasskey();
+        log('loginWithPasskey result', authResult);
+      } catch (loginErr) {
+        log('loginWithPasskey failed (expected on first run / wrong rpId)', String(loginErr));
+        setStatus('Creating a new defiboard wallet — touch your passkey…');
+        // Pass meaningful names so:
+        //   - Keychain shows "defiboard wallet" instead of "passkey-<timestamp>"
+        //   - Turnkey dashboard shows "defiboard" / "defiboard wallet" instead of timestamp slop
+        // (rpId stays in Keychain top-line; that's `defiboard.davirain.xyz`
+        // in production, which is the real branding.)
+        const date = new Date().toISOString().slice(0, 10);
+        authResult = await client.signUpWithPasskey({
+          passkeyDisplayName: `defiboard wallet (${date})`,
+          createSubOrgParams: {
+            subOrgName: `defiboard-${date}`,
+            userName: 'defiboard',
+          },
+        });
+        log('signUpWithPasskey result', authResult);
+      }
+      // The SDK doesn't expose a `getActiveSession()` on this version. The
+      // sessionToken in the result is a JWT — its payload carries the new
+      // sub-org ID, which we need for fetchOrCreateP256ApiKeyUser / fetchWallets.
+      if (!authResult?.sessionToken) throw new Error('no sessionToken in auth result');
+      const jwtPayload = decodeJwtPayload(authResult.sessionToken);
+      log('jwtPayload', jwtPayload);
+      subOrgId = jwtPayload.organization_id;
+      if (!subOrgId) throw new Error('no organization_id in session JWT');
+      mark('login', 'done');
+
+      // ----- 3. Provision a long-lived P-256 API key on the PASSKEY user -----
+      mark('apikey', 'active');
+      setStatus('Provisioning defiboard signing key…');
+      apiKeyPair = await genApiKeyPair();
+      log('apiKeyPair (pubkey)', apiKeyPair.publicKeyHex);
+
+      // Attach our P-256 pubkey as a new API key on the EXISTING passkey user
+      // — that user is `root` and can sign with the sub-org's wallets.
+      // Using fetchOrCreateP256ApiKeyUser would make a NEW non-root user
+      // with no permissions, which gets 403 at sign time.
+      const passkeyUserId = jwtPayload.user_id;
+      log('attaching API key to passkey user', passkeyUserId);
+      const apiKeyName = 'defiboard-' + new Date().toISOString().slice(0, 10);
+      const createResp = await client.httpClient.createApiKeys({
+        organizationId: subOrgId,
+        userId: passkeyUserId,
+        apiKeys: [{
+          apiKeyName,
+          publicKey: apiKeyPair.publicKeyHex,
+          curveType: 'API_KEY_CURVE_P256',
+          // no expirationSeconds = long-lived (until revoked).
+        }],
+      });
+      log('createApiKeys response', createResp);
+      mark('apikey', 'done');
+
+      // ----- 4. Find or create Solana wallet -----
+      mark('wallet', 'active');
+      setStatus('Looking up your Solana wallet…');
+      let walletsResp = await client.fetchWallets({ organizationId: subOrgId });
+      log('fetchWallets (first try)', walletsResp);
+
+      // Helper: search the response for the first Solana account.
+      const findSolana = (wallets) => {
+        for (const w of (wallets || [])) {
+          for (const a of (w.accounts || [])) {
+            if (a.addressFormat === 'ADDRESS_FORMAT_SOLANA') {
+              return { walletId: w.walletId, account: a };
+            }
+          }
+        }
+        return null;
+      };
+
+      let hit = findSolana(walletsResp);
+      if (!hit) {
+        // Turnkey's Auth Proxy signup_v2 doesn't auto-create a wallet, and our
+        // sub-org is fresh. Make one with a single Solana account.
+        setStatus('Creating a Solana wallet in your sub-org…');
+        const walletId = await client.createWallet({
+          walletName: 'defiboard',
+          accounts: ['ADDRESS_FORMAT_SOLANA'],
+          organizationId: subOrgId,
+        });
+        log('createWallet result (walletId)', walletId);
+
+        walletsResp = await client.fetchWallets({ organizationId: subOrgId });
+        log('fetchWallets (after create)', walletsResp);
+        hit = findSolana(walletsResp);
+      }
+
+      if (!hit) {
+        throw new Error(
+          'Still no Solana account after createWallet. SDK or API surface ' +
+          'may have moved — paste the [DEBUG] output back.'
+        );
+      }
+      walletPubkey = hit.account.address;
+      const walletId = hit.walletId;
+      log('solanaWallet', { walletId, walletPubkey });
+      mark('wallet', 'done');
+
+      // ----- 5. POST creds to Rust gateway -----
+      mark('post', 'active');
+      setStatus('Handing off to defiboard CLI…');
+      const body = {
+        state,
+        organization_id: subOrgId,
+        session: {
+          api_public_key: apiKeyPair.publicKeyHex,
+          api_private_key: apiKeyPair.privateKeyHex,
+          // Long-lived API key — set an arbitrary far-future expiry; the CLI's
+          // freshness check stays cheap because Turnkey will reject the key
+          // server-side if it's been revoked.
+          expires_at: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 30, // 30 days local TTL
+        },
+        wallet: {
+          solana_pubkey: walletPubkey,
+          // For Turnkey's signRawPayload, `signWith` (which solana-keychain
+          // calls `private_key_id`) is the wallet ACCOUNT address (base58
+          // Solana pubkey), NOT the wallet container UUID. Using the wallet
+          // ID returns 404.
+          turnkey_private_key_id: walletPubkey,
+        },
+      };
+      log('POST body (privkey REDACTED)',
+        { ...body, session: { ...body.session, api_private_key: '<redacted>' } });
+      const r = await fetch(callback, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!r.ok) {
+        const text = await r.text();
+        throw new Error(`gateway returned ${r.status}: ${text}`);
+      }
+      mark('post', 'done');
+      setStatus('Login complete — you can close this tab and return to your terminal.', 'ok');
+      $go.style.display = 'none';
+    } catch (e) {
+      console.error(e);
+      log('FAILED', String(e?.message || e));
+      log('stack', String(e?.stack || ''));
+      setStatus(String(e?.message || e), 'err');
+      // Mark the in-progress step as failed.
+      document.querySelectorAll('.step.active').forEach(el => {
+        el.classList.remove('active');
+        el.classList.add('fail');
+      });
+      $go.disabled = false;
+    }
+  });
+</script>
+</body>
+</html>

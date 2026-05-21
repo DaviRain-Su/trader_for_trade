@@ -1,0 +1,42 @@
+[package]
+name = "defiboard-passkey-gateway"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "defiboard-passkey-gateway"
+path = "src/main.rs"
+
+[lib]
+name = "defiboard_passkey_gateway"
+path = "src/lib.rs"
+
+[dependencies]
+axum = { workspace = true }
+tokio = { workspace = true }
+reqwest = { workspace = true }
+webbrowser = { workspace = true }
+keyring = { workspace = true }
+uuid = { workspace = true }
+
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+clap = { workspace = true }
+async-trait = { workspace = true }
+
+# Used by the cleanup example to talk to Turnkey's API directly with a parent-org
+# stamper. Kept as regular deps (not dev-deps) so `cargo run --example` works
+# without any flags.
+p256 = { version = "0.13", features = ["ecdsa"] }
+hex = "0.4"
+base64 = "0.22"
+
+# CORS layer so the production bridge (https://defiboard.davirain.xyz) can POST
+# back to our localhost-bound gateway. Without this the browser blocks the
+# cross-origin POST preflight.
+tower-http = { version = "0.6", features = ["cors"] }

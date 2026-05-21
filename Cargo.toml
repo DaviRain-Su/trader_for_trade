@@ -1,0 +1,80 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["defiboard contributors"]
+repository = "https://github.com/davirian/defiboard"
+
+[workspace.dependencies]
+# Internal
+defiboard-core = { path = "crates/defiboard-core" }
+defiboard-protocols = { path = "crates/defiboard-protocols" }
+defiboard-wallet = { path = "crates/defiboard-wallet" }
+defiboard-prices = { path = "crates/defiboard-prices" }
+defiboard-swap = { path = "crates/defiboard-swap" }
+defiboard-passkey-gateway = { path = "crates/defiboard-passkey-gateway" }
+
+# Solana SDK (2.x — matches solana-keychain's sdk-v2 feature)
+solana-sdk = "2.3"
+solana-rpc-client = "2.3"
+solana-rpc-client-api = "2.3"
+solana-account-decoder = "2.3"
+solana-program = "2.3"
+
+# SPL
+spl-token = "7"
+spl-associated-token-account = "6"
+
+# Wallet signing
+solana-keychain = { version = "1.2", default-features = false, features = ["memory", "sdk-v2", "turnkey"] }
+
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+async-trait = "0.1"
+futures = "0.3"
+
+# Serde / config
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+
+# HTTP
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+# Errors
+anyhow = "1"
+thiserror = "2"
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# CLI
+clap = { version = "4", features = ["derive", "env"] }
+
+# TUI
+ratatui = "0.30"
+crossterm = { version = "0.28", features = ["event-stream"] }
+
+# Util
+bs58 = "0.5"
+dirs = "5"
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
+
+# Passkey gateway specific
+axum = "0.8"
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "vendored"] }
+webbrowser = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev]
+opt-level = 1

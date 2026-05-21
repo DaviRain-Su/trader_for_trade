@@ -1,0 +1,25 @@
+[package]
+name = "defiboard-swap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+defiboard-core.workspace = true
+defiboard-wallet.workspace = true
+
+solana-sdk.workspace = true
+solana-rpc-client.workspace = true
+solana-rpc-client-api.workspace = true
+solana-keychain.workspace = true
+
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+bincode = "1"
+base64 = "0.22"

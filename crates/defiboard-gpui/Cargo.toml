@@ -1,0 +1,11 @@
+[package]
+name = "defiboard-gpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Phase 2 placeholder. GPUI is alpha (zed-industries/zed only, no crates.io release),
+# so this crate is empty until upstream is stable.
+
+[dependencies]
+defiboard-core.workspace = true

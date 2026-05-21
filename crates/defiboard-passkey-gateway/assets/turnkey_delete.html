@@ -1,0 +1,253 @@
+<!doctype html>
+<!--
+  defiboard ⇄ Turnkey sub-org cleanup bridge.
+
+  Goal: for each zombie sub-org, do a passkey-authenticated `loginWithPasskey`
+  scoped to that sub-org (with `allowCredentials` filtering so macOS only
+  prompts for the right passkey), then call `deleteSubOrganization`.
+
+  The page reads the list of zombies + their credentialIds from
+  /zombies.json (served by the cleanup tool). For each zombie, a "Delete"
+  button runs the ceremony. Status posts back to /turnkey-delete-callback.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>defiboard — clean up Turnkey sub-orgs</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    background: #0b0d12; color: #d6d8df;
+    margin: 0; padding: 2em; min-height: 100vh;
+  }
+  main {
+    max-width: 36em; margin: 0 auto;
+    background: #14171f; border: 1px solid #232734;
+    border-radius: 12px; padding: 2em;
+  }
+  h1 { margin: 0 0 .4em 0; font-size: 1.4em; color: #fff; }
+  p { line-height: 1.55; color: #9aa0aa; }
+  .zombie {
+    margin-top: 1em; padding: 1em;
+    border: 1px solid #232734; border-radius: 8px;
+    display: flex; align-items: center; gap: 1em;
+    justify-content: space-between;
+  }
+  .zombie .meta { flex: 1; min-width: 0; }
+  .zombie .meta .id {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: .82em; color: #c0c6d4;
+    word-break: break-all;
+  }
+  .zombie .meta .sub {
+    font-size: .76em; color: #6d717b; margin-top: .25em;
+    word-break: break-all;
+  }
+  .zombie button {
+    padding: .55em 1em;
+    background: #4f46e5; color: #fff;
+    border: 0; border-radius: 6px;
+    font-size: .85em; font-weight: 600;
+    cursor: pointer; white-space: nowrap;
+  }
+  .zombie button:hover { background: #6358ea; }
+  .zombie button[disabled] { opacity: .5; cursor: not-allowed; }
+  .badge { font-size: .8em; padding: .3em .7em; border-radius: 999px; }
+  .badge.ok { background: #15331a; color: #4ade80; }
+  .badge.fail { background: #331515; color: #f87171; }
+  .badge.pending { background: #1a1d28; color: #9aa0aa; }
+  pre {
+    margin: .5em 0 0 0; background: #0b0d12;
+    border: 1px solid #232734; border-radius: 6px;
+    padding: .7em; font-size: .72em;
+    overflow-x: auto; color: #9aa0aa;
+    max-height: 22em; white-space: pre-wrap; word-break: break-all;
+  }
+  details { margin-top: 1em; }
+  summary { cursor: pointer; color: #6d717b; font-size: .85em; }
+  #status { margin-top: 1em; min-height: 1.4em; color: #9aa0aa; }
+  #all-done { display: none; color: #4ade80; margin-top: 1em; font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Clean up Turnkey sub-orgs</h1>
+  <p>For each zombie sub-org below, click <b>Delete</b>. You'll be asked for
+     your passkey — macOS only offers the one tied to that specific sub-org,
+     so just touch the sensor. After all are deleted, close this tab.</p>
+
+  <div id="zombies"></div>
+  <div id="status"></div>
+  <div id="all-done">All done — you can close this tab.</div>
+
+  <details>
+    <summary>[DEBUG] details</summary>
+    <pre id="debug"></pre>
+  </details>
+</main>
+
+<script type="module">
+  // ---------------- SDK loader (multi-CDN fallback) ----------------
+  const sdkCandidates = [
+    'https://cdn.jsdelivr.net/npm/@turnkey/core@2.0.0/+esm',
+    'https://esm.sh/@turnkey/core@2.0.0',
+    'https://unpkg.com/@turnkey/core@2.0.0?module',
+  ];
+  let Turnkey, sdkErrors = [];
+  for (const url of sdkCandidates) {
+    try { Turnkey = await import(url); console.log('SDK from', url); break; }
+    catch (e) { sdkErrors.push(`${url} → ${e?.message || e}`); }
+  }
+  const $debug = document.getElementById('debug');
+  const $status = document.getElementById('status');
+  function log(label, obj) {
+    const s = typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2);
+    $debug.textContent += `\n${label}: ${s}`;
+  }
+  if (!Turnkey) {
+    $status.textContent = 'Failed to load @turnkey/core. See [DEBUG].';
+    log('SDK load failures', sdkErrors.join('\n'));
+    throw new Error('no SDK');
+  }
+
+  // ---------------- fetch zombie list from gateway ----------------
+  let cfg;
+  try {
+    cfg = await (await fetch('/zombies.json')).json();
+  } catch (e) {
+    $status.textContent = '/zombies.json fetch failed: ' + e.message;
+    throw e;
+  }
+  log('cfg', cfg);
+
+  const { parent_org_id, auth_proxy_config_id, zombies } = cfg;
+
+  // ---------------- helpers ----------------
+  function b64UrlToBytes(s) {
+    const b64 = s.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64.length % 4 ? '='.repeat(4 - (b64.length % 4)) : '';
+    const bin = atob(b64 + pad);
+    const u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    return u8;
+  }
+
+  // Monkey-patch fetch to log every outgoing call for debugging.
+  const origFetch = window.fetch;
+  window.fetch = async function (input, init) {
+    const url = typeof input === 'string' ? input : input?.url;
+    const method = (init?.method || 'GET').toUpperCase();
+    try {
+      const r = await origFetch(input, init);
+      log(`← ${r.status} ${method} ${url}`, '');
+      return r;
+    } catch (e) {
+      log(`✗ ${method} ${url}`, String(e?.message || e));
+      throw e;
+    }
+  };
+
+  // ---------------- render UI ----------------
+  const $zombies = document.getElementById('zombies');
+  const statuses = new Map(); // org_id → 'pending'|'ok'|'fail'
+
+  function makeRow(z) {
+    const row = document.createElement('div');
+    row.className = 'zombie';
+    row.dataset.orgId = z.org_id;
+    row.innerHTML = `
+      <div class="meta">
+        <div class="id">${z.org_id}</div>
+        <div class="sub">credentialId: ${z.credential_id.slice(0, 16)}…</div>
+      </div>
+      <span class="badge pending" data-role="badge">pending</span>
+      <button data-role="delete">Delete</button>
+    `;
+    const btn = row.querySelector('[data-role="delete"]');
+    btn.addEventListener('click', () => deleteOne(z, row));
+    return row;
+  }
+
+  for (const z of zombies) {
+    statuses.set(z.org_id, 'pending');
+    $zombies.appendChild(makeRow(z));
+  }
+
+  function setRowStatus(row, cls, text) {
+    const b = row.querySelector('[data-role="badge"]');
+    b.className = 'badge ' + cls;
+    b.textContent = text;
+  }
+  function setRowBusy(row, busy) {
+    row.querySelector('[data-role="delete"]').disabled = busy;
+  }
+
+  async function postResult(org_id, success, error) {
+    try {
+      await fetch('/turnkey-delete-callback', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ org_id, success, error: error || null }),
+      });
+    } catch (e) {
+      log('callback POST failed', String(e));
+    }
+  }
+
+  function checkAllDone() {
+    let done = true;
+    for (const v of statuses.values()) if (v === 'pending') done = false;
+    if (done) document.getElementById('all-done').style.display = 'block';
+  }
+
+  async function deleteOne(z, row) {
+    setRowBusy(row, true);
+    setRowStatus(row, 'pending', 'working');
+    try {
+      // Build a TurnkeyClient pinned to THIS sub-org so loginWithPasskey
+      // targets the right org and the (passkey-authenticated) session can
+      // later sign deleteSubOrganization for this org.
+      const client = new Turnkey.TurnkeyClient({
+        organizationId: z.org_id,
+        authProxyConfigId: auth_proxy_config_id,
+        passkeyConfig: { rpId: 'localhost' },
+      });
+      await client.init();
+
+      const credentialIdBytes = b64UrlToBytes(z.credential_id);
+      const loginResult = await client.loginWithPasskey({
+        organizationId: z.org_id,
+        allowCredentials: [{
+          type: 'public-key',
+          id: credentialIdBytes,
+        }],
+      });
+      log('login OK for ' + z.org_id, { sessionToken: '<redacted>' });
+
+      // Now stamp deleteSubOrganization with the session stamper.
+      const deleteResult = await client.deleteSubOrganization({
+        deleteWithoutExport: true,
+        organizationId: z.org_id,
+      });
+      log('delete OK for ' + z.org_id, deleteResult);
+
+      statuses.set(z.org_id, 'ok');
+      setRowStatus(row, 'ok', 'deleted');
+      postResult(z.org_id, true);
+    } catch (e) {
+      const msg = String(e?.message || e);
+      log('FAIL ' + z.org_id, msg);
+      statuses.set(z.org_id, 'fail');
+      setRowStatus(row, 'fail', 'failed');
+      setRowBusy(row, false); // allow retry
+      postResult(z.org_id, false, msg);
+    }
+    checkAllDone();
+  }
+
+  log('ready', { count: zombies.length });
+</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+# Cloudflare Pages custom headers for the defiboard auth bridge.
+#
+# - `Permissions-Policy: publickey-credentials-create=*, publickey-credentials-get=*`
+#   explicitly allows WebAuthn registration / assertion on this origin. Most
+#   browsers default to allow, but Safari has started enforcing this header,
+#   so being explicit avoids future breakage.
+# - `Cross-Origin-Opener-Policy: same-origin-allow-popups` keeps us safe
+#   without breaking the passkey flow.
+
+/*
+  Permissions-Policy: publickey-credentials-create=(self), publickey-credentials-get=(self)
+  Cross-Origin-Opener-Policy: same-origin-allow-popups
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Content-Type-Options: nosniff
