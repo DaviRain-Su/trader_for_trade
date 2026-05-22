@@ -6,7 +6,7 @@ use defiboard_core::{config::Config, model::parse_pubkey, rpc::DefiboardRpc};
 use defiboard_prices::PriceSource;
 use defiboard_protocols::raydium::{amm, clmm};
 use defiboard_swap::{fetch_quote, fetch_swap_tx, send_and_confirm, sign_versioned_transaction, SendStatus};
-use defiboard_wallet::{turnkey, Wallet};
+use defiboard_wallet::Wallet;
 use std::path::PathBuf;
 use tracing::info;
 
@@ -435,42 +435,7 @@ fn load_wallet(
 /// `Wallet`. Today only Turnkey-shaped sessions are supported (Privy would
 /// have a different `creds` shape and a different SolanaSigner impl).
 fn load_session_wallet(provider: SessionProvider, label: &str) -> Result<Wallet> {
-    use defiboard_passkey_gateway::SessionStore;
-
-    let id = provider.to_id();
-    let session = SessionStore::load(id, label).with_context(|| {
-        format!(
-            "no session in keyring for {id}:{label} — run `defiboard-passkey-gateway login \
-             --provider {id} --label {label}` first"
-        )
-    })?;
-
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    if !session.fresh(now, 30) {
-        return Err(anyhow::anyhow!(
-            "session {id}:{label} expired (or expires within 30s). Run \
-             `defiboard-passkey-gateway login --provider {id} --label {label}` again."
-        ));
-    }
-
-    match provider {
-        SessionProvider::Turnkey => {
-            // The bridge stored creds in TurnkeySignerConfig shape; reuse the
-            // existing Turnkey wallet path verbatim.
-            let creds: turnkey::TurnkeyCreds = serde_json::from_value(session.creds.clone())
-                .context("session creds don't decode as TurnkeyCreds")?;
-            turnkey::make_wallet(creds)
-        }
-        SessionProvider::Privy => Err(anyhow::anyhow!(
-            "Privy session-backed signing isn't implemented (no Privy adapter yet)"
-        )),
-        SessionProvider::Mock => Err(anyhow::anyhow!(
-            "Mock sessions can't sign — they're for gateway tests only"
-        )),
-    }
+    defiboard_passkey_gateway::session_wallet(provider.to_id(), label)
 }
 
 fn cmd_session(sub: SessionCmd) -> Result<()> {

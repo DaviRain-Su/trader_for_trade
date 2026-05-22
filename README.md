@@ -113,8 +113,9 @@ slippage in bps) and, when a signing backend is configured, can execute them.
 | `--wallet <pubkey>` | Watch address for Portfolio/Positions/Activity |
 | `--rpc <url>` | Override the config RPC URL |
 | `--config <path>` | Use a specific config file |
-| `--backend memory\|turnkey` | Signing backend for swap execution (default `memory`) |
+| `--backend memory\|turnkey\|session` | Signing backend for swap execution (default `memory`) |
 | `--keypair <path>` | Local keypair (memory backend); enables signing |
+| `--session-provider`, `--session-label` | Pick a keyring session (session backend) |
 
 ## Signing & safety
 
@@ -123,7 +124,7 @@ slippage in bps) and, when a signing backend is configured, can execute them.
   `--keypair`.
 - **Backends:** `memory` (local keypair JSON), `turnkey` (HSM via P-256 API key
   — the Solana key never leaves Turnkey), and `session` (short-lived passkey
-  session in the OS keyring, created by `defiboard-passkey-gateway`; CLI only).
+  session in the OS keyring, created by `defiboard-passkey-gateway`).
 - **Broadcasts are explicit.** The CLI requires `--execute`; the GUI shows a
   native confirmation prompt describing what will be spent before sending. A
   failed Jupiter simulation aborts before signing.

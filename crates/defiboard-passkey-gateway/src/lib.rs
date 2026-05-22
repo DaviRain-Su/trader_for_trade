@@ -36,9 +36,11 @@ pub mod provider;
 pub mod providers;
 pub mod server;
 pub mod session;
+pub mod signer;
 pub mod store;
 
 pub use auth_state::AuthState;
 pub use provider::{Provider, ProviderId};
 pub use session::Session;
+pub use signer::session_wallet;
 pub use store::SessionStore;

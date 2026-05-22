@@ -13,6 +13,8 @@ name = "defiboard_passkey_gateway"
 path = "src/lib.rs"
 
 [dependencies]
+defiboard-wallet = { workspace = true }
+
 axum = { workspace = true }
 tokio = { workspace = true }
 reqwest = { workspace = true }

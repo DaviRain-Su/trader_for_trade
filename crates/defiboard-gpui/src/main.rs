@@ -21,6 +21,27 @@ enum Backend {
     Memory,
     /// Turnkey HSM via DEFIBOARD_TURNKEY_* env or the [wallet.turnkey] config.
     Turnkey,
+    /// Short-lived passkey session from the system keyring (created by
+    /// `defiboard-passkey-gateway login`). Pick it with --session-provider/-label.
+    Session,
+}
+
+#[derive(Copy, Clone, Debug, clap::ValueEnum)]
+enum SessionProvider {
+    Privy,
+    Turnkey,
+    Mock,
+}
+
+impl SessionProvider {
+    fn to_id(self) -> defiboard_passkey_gateway::ProviderId {
+        use defiboard_passkey_gateway::ProviderId;
+        match self {
+            SessionProvider::Privy => ProviderId::Privy,
+            SessionProvider::Turnkey => ProviderId::Turnkey,
+            SessionProvider::Mock => ProviderId::Mock,
+        }
+    }
 }
 
 #[derive(Parser)]
@@ -39,7 +60,8 @@ struct Cli {
     config: Option<PathBuf>,
 
     /// Signing backend for swap execution. `memory` needs --keypair; `turnkey`
-    /// reads DEFIBOARD_TURNKEY_* env or [wallet.turnkey] config.
+    /// reads DEFIBOARD_TURNKEY_* env or [wallet.turnkey] config; `session` reads
+    /// a passkey session from the keyring.
     #[arg(long, value_enum, default_value = "memory")]
     backend: Backend,
 
@@ -47,6 +69,14 @@ struct Cli {
     /// execution (signing + broadcasting). Without it, the Swap tab is quote-only.
     #[arg(long)]
     keypair: Option<PathBuf>,
+
+    /// Session provider (used with --backend session).
+    #[arg(long, value_enum, default_value = "turnkey")]
+    session_provider: SessionProvider,
+
+    /// Session label (used with --backend session).
+    #[arg(long, default_value = "default")]
+    session_label: String,
 }
 
 fn main() -> Result<()> {
@@ -87,6 +117,18 @@ fn main() -> Result<()> {
                 None
             }
         },
+        Backend::Session => {
+            match defiboard_passkey_gateway::session_wallet(
+                cli.session_provider.to_id(),
+                &cli.session_label,
+            ) {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    tracing::warn!(error = %format!("{e:#}"), "failed to load session wallet; swap execution disabled");
+                    None
+                }
+            }
+        }
     };
 
     // gpui owns the main thread; the data layer needs Tokio. Run a multi-thread
