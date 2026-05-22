@@ -9,10 +9,11 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::data::{self, ActivityView, PortfolioView, PositionsView};
+use crate::data::{self, ActivityView, PoolDetail, PortfolioView, PositionsView};
+use crate::field::TextField;
 use defiboard_core::rpc::DefiboardRpc;
 use defiboard_prices::PriceSource;
-use gpui::{div, prelude::*, px, rgb, Context, SharedString, Window};
+use gpui::{div, prelude::*, px, rgb, Context, MouseButton, SharedString, Window};
 use solana_sdk::pubkey::Pubkey;
 use tokio::runtime::Handle;
 
@@ -35,16 +36,18 @@ pub enum Load<T> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Portfolio,
+    Pools,
     Positions,
     Activity,
 }
 
 impl Tab {
-    const ALL: [Tab; 3] = [Tab::Portfolio, Tab::Positions, Tab::Activity];
+    const ALL: [Tab; 4] = [Tab::Portfolio, Tab::Pools, Tab::Positions, Tab::Activity];
 
     fn title(self) -> &'static str {
         match self {
             Tab::Portfolio => "Portfolio",
+            Tab::Pools => "Pools",
             Tab::Positions => "Positions",
             Tab::Activity => "Activity",
         }
@@ -61,6 +64,8 @@ pub struct Dashboard {
     portfolio: Load<PortfolioView>,
     positions: Load<PositionsView>,
     activity: Load<ActivityView>,
+    pool_field: TextField,
+    pool: Load<PoolDetail>,
 }
 
 impl Dashboard {
@@ -80,6 +85,8 @@ impl Dashboard {
             portfolio: Load::Idle,
             positions: Load::Idle,
             activity: Load::Idle,
+            pool_field: TextField::new(cx.focus_handle(), "Raydium AMM/CLMM pool address"),
+            pool: Load::Idle,
         };
         if this.wallet.is_some() {
             this.load_tab(Tab::Portfolio, cx);
@@ -151,20 +158,51 @@ impl Dashboard {
                     |this, s| this.activity = s,
                 );
             }
+            // Pools loads on explicit address submit, not on tab entry.
+            Tab::Pools => {}
         }
     }
 
-    fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        self.current_tab = tab;
-        let is_idle = match tab {
+    fn is_tab_idle(&self, tab: Tab) -> bool {
+        match tab {
             Tab::Portfolio => matches!(self.portfolio, Load::Idle),
             Tab::Positions => matches!(self.positions, Load::Idle),
             Tab::Activity => matches!(self.activity, Load::Idle),
-        };
-        if is_idle {
+            Tab::Pools => false,
+        }
+    }
+
+    fn select_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.current_tab = tab;
+        if tab == Tab::Pools {
+            window.focus(&self.pool_field.focus);
+        } else if self.is_tab_idle(tab) {
             self.load_tab(tab, cx);
         }
         cx.notify();
+    }
+
+    fn submit_pool(&mut self, cx: &mut Context<Self>) {
+        let s = self.pool_field.content.trim().to_string();
+        if s.is_empty() {
+            return;
+        }
+        let addr = match s.parse::<Pubkey>() {
+            Ok(p) => p,
+            Err(e) => {
+                self.pool = Load::Error(format!("invalid pubkey: {e}"));
+                cx.notify();
+                return;
+            }
+        };
+        self.pool = Load::Loading;
+        let rpc = self.rpc.clone();
+        let prices = self.prices.clone();
+        self.load_into(
+            cx,
+            async move { data::fetch_pool_detail(&rpc, &prices, &addr).await },
+            |this, s| this.pool = s,
+        );
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -178,7 +216,7 @@ impl Dashboard {
                 Load::Ready(v) => format!("${:.2}", v.total_usd),
                 _ => "—".to_string(),
             },
-            Tab::Activity => "—".to_string(),
+            Tab::Activity | Tab::Pools => "—".to_string(),
         };
         let wallet = self
             .wallet
@@ -279,29 +317,38 @@ impl Dashboard {
                     .text_color(rgb(if selected { TEXT } else { MUTED }))
                     .hover(|s| s.text_color(rgb(TEXT)))
                     .child(tab.title())
-                    .on_click(cx.listener(move |this, _ev, _window, cx| this.select_tab(tab, cx)))
+                    .on_click(
+                        cx.listener(move |this, _ev, window, cx| this.select_tab(tab, window, cx)),
+                    )
             }))
     }
 
-    fn render_body(&self) -> impl IntoElement {
+    fn render_body(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        const NEED_WALLET: &str = "Pass --wallet <pubkey> to load data.";
         let content = match self.current_tab {
-            Tab::Portfolio => self.render_load(&self.portfolio, Self::render_portfolio),
-            Tab::Positions => self.render_load(&self.positions, Self::render_positions),
-            Tab::Activity => self.render_load(&self.activity, Self::render_activity),
+            Tab::Portfolio => {
+                self.render_load(&self.portfolio, NEED_WALLET, Self::render_portfolio)
+            }
+            Tab::Positions => {
+                self.render_load(&self.positions, NEED_WALLET, Self::render_positions)
+            }
+            Tab::Activity => self.render_load(&self.activity, NEED_WALLET, Self::render_activity),
+            Tab::Pools => self.render_pools(window, cx).into_any_element(),
         };
-        div().flex().flex_col().flex_1().p_4().child(content)
+        div().flex().flex_col().flex_1().min_h_0().p_4().child(content)
     }
 
     /// Map a `Load<T>` to an element, delegating the `Ready` case to `ready`.
     fn render_load<T>(
         &self,
         state: &Load<T>,
+        idle: &str,
         ready: impl Fn(&T) -> gpui::AnyElement,
     ) -> gpui::AnyElement {
         match state {
             Load::Idle => div()
                 .text_color(rgb(MUTED))
-                .child("Pass --wallet <pubkey> to load data.")
+                .child(idle.to_string())
                 .into_any_element(),
             Load::Loading => div()
                 .text_color(rgb(MUTED))
@@ -419,10 +466,145 @@ impl Dashboard {
 
         scroll_table(header, rows)
     }
+
+    fn render_pools(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(self.render_pool_field(window, cx))
+            .child(self.render_load(&self.pool, "Enter a pool address above.", Self::render_pool_detail))
+    }
+
+    fn render_pool_field(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tf = &self.pool_field;
+        let focused = tf.focus.is_focused(window);
+        let display = if tf.content.is_empty() {
+            if focused {
+                "│".to_string()
+            } else {
+                tf.placeholder.to_string()
+            }
+        } else {
+            format!("{}{}", tf.content, if focused { "│" } else { "" })
+        };
+        let text_color = if tf.content.is_empty() && !focused { MUTED } else { TEXT };
+        let focus = tf.focus.clone();
+
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .child(div().text_color(rgb(MUTED)).text_sm().child("Pool"))
+            .child(
+                div()
+                    .id("pool-field")
+                    .track_focus(&tf.focus)
+                    .flex_1()
+                    .px_2()
+                    .py_1()
+                    .bg(rgb(BG))
+                    .border_1()
+                    .border_color(rgb(if focused { ACCENT } else { BORDER }))
+                    .rounded_md()
+                    .text_sm()
+                    .text_color(rgb(text_color))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |_this, _ev, window, _cx| window.focus(&focus)),
+                    )
+                    .on_key_down(cx.listener(|this, ev, _window, cx| {
+                        if this.pool_field.on_key(ev) {
+                            this.submit_pool(cx);
+                        }
+                        cx.notify();
+                    }))
+                    .child(display),
+            )
+            .child(
+                div()
+                    .id("pool-lookup")
+                    .px_3()
+                    .py_1()
+                    .bg(rgb(BG))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_sm()
+                    .hover(|s| s.border_color(rgb(ACCENT)))
+                    .active(|s| s.opacity(0.7))
+                    .child("Look up")
+                    .on_click(cx.listener(|this, _ev, _window, cx| this.submit_pool(cx))),
+            )
+    }
+
+    fn render_pool_detail(d: &PoolDetail) -> gpui::AnyElement {
+        let rows: Vec<(&'static str, String)> = match d {
+            PoolDetail::Amm {
+                pool,
+                coin_mint,
+                pc_mint,
+                coin_ui,
+                pc_ui,
+                price,
+                tvl_usd,
+            } => vec![
+                ("Type", "Raydium AMM v4".to_string()),
+                ("Pool", pool.clone()),
+                ("Coin mint", coin_mint.clone()),
+                ("PC mint", pc_mint.clone()),
+                ("Coin reserve", format!("{:.6}", coin_ui)),
+                ("PC reserve", format!("{:.6}", pc_ui)),
+                ("Price (pc/coin)", format!("{:.6}", price)),
+                ("TVL", format!("${:.2}", tvl_usd)),
+            ],
+            PoolDetail::Clmm {
+                pool,
+                token_0,
+                token_1,
+                liquidity,
+                tick_current,
+                tick_spacing,
+                price_ui,
+            } => vec![
+                ("Type", "Raydium CLMM".to_string()),
+                ("Pool", pool.clone()),
+                ("Token 0", token_0.clone()),
+                ("Token 1", token_1.clone()),
+                ("Liquidity", liquidity.to_string()),
+                ("Tick current", tick_current.to_string()),
+                ("Tick spacing", tick_spacing.to_string()),
+                ("Price (t1/t0)", format!("{:.6}", price_ui)),
+            ],
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .children(rows.into_iter().map(|(k, v)| {
+                div()
+                    .flex()
+                    .flex_row()
+                    .w_full()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .child(div().w(px(160.0)).text_color(rgb(MUTED)).text_sm().child(k))
+                    .child(div().flex_1().text_sm().child(v))
+            }))
+            .into_any_element()
+    }
 }
 
 impl Render for Dashboard {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
             .flex_col()
@@ -432,7 +614,7 @@ impl Render for Dashboard {
             .font_family("Helvetica")
             .child(self.render_header(cx))
             .child(self.render_tabs(cx))
-            .child(self.render_body())
+            .child(self.render_body(window, cx))
     }
 }
 

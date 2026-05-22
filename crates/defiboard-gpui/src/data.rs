@@ -217,6 +217,66 @@ pub async fn fetch_activity(rpc: &DefiboardRpc, owner: &Pubkey) -> Result<Activi
     Ok(ActivityView { rows })
 }
 
+// --------- Pool detail (on-demand) -------------------------------------------
+
+#[derive(Debug, Clone)]
+pub enum PoolDetail {
+    Amm {
+        pool: String,
+        coin_mint: String,
+        pc_mint: String,
+        coin_ui: f64,
+        pc_ui: f64,
+        price: f64,
+        tvl_usd: f64,
+    },
+    Clmm {
+        pool: String,
+        token_0: String,
+        token_1: String,
+        liquidity: u128,
+        tick_current: i32,
+        tick_spacing: u16,
+        price_ui: f64,
+    },
+}
+
+pub async fn fetch_pool_detail(
+    rpc: &DefiboardRpc,
+    prices: &PriceSource,
+    addr: &Pubkey,
+) -> Result<PoolDetail> {
+    // Try AMM v4 first (cheaper), then fall back to CLMM.
+    if let Ok(s) = amm::fetch_pool(rpc, addr).await {
+        let m0 = s.coin_mint.to_string();
+        let m1 = s.pc_mint.to_string();
+        let usd = prices.prices_usd(&[m0.clone(), m1.clone()]).await.unwrap_or_default();
+        let p0 = usd.get(&m0).copied().unwrap_or(0.0);
+        let p1 = usd.get(&m1).copied().unwrap_or(0.0);
+        let v0 = s.reserves.coin_ui() * p0;
+        let v1 = s.reserves.pc_ui() * p1;
+        return Ok(PoolDetail::Amm {
+            pool: addr.to_string(),
+            coin_mint: m0,
+            pc_mint: m1,
+            coin_ui: s.reserves.coin_ui(),
+            pc_ui: s.reserves.pc_ui(),
+            price: s.reserves.price_pc_per_coin(),
+            tvl_usd: v0 + v1,
+        });
+    }
+    let s = clmm::fetch_pool(rpc, addr).await.context("not a Raydium AMM or CLMM pool")?;
+    Ok(PoolDetail::Clmm {
+        pool: addr.to_string(),
+        token_0: s.token_mint_0.to_string(),
+        token_1: s.token_mint_1.to_string(),
+        liquidity: s.liquidity,
+        tick_current: s.tick_current,
+        tick_spacing: s.tick_spacing,
+        price_ui: s.price_ui,
+    })
+}
+
 pub fn short_addr(s: &str) -> String {
     if s.len() > 12 {
         format!("{}…{}", &s[..6], &s[s.len() - 4..])
