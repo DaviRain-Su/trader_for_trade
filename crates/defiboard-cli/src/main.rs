@@ -64,8 +64,8 @@ struct Cli {
     #[arg(long, global = true)]
     config: Option<PathBuf>,
 
-    /// Emit machine-readable JSON instead of formatted tables (balance,
-    /// amm-positions, clmm-positions).
+    /// Emit machine-readable JSON instead of formatted tables (balance, pool,
+    /// clmm-pool, amm-positions, clmm-positions, quote).
     #[arg(long, global = true)]
     json: bool,
 
@@ -169,8 +169,8 @@ async fn main() -> Result<()> {
 
     match cli.cmd {
         Cmd::Balance { address } => cmd_balance(cfg, &address, json).await,
-        Cmd::Pool { address } => cmd_pool(cfg, &address).await,
-        Cmd::ClmmPool { address } => cmd_clmm_pool(cfg, &address).await,
+        Cmd::Pool { address } => cmd_pool(cfg, &address, json).await,
+        Cmd::ClmmPool { address } => cmd_clmm_pool(cfg, &address, json).await,
         Cmd::ClmmPositions { address } => cmd_clmm_positions(cfg, &address, json).await,
         Cmd::AmmPositions { address } => cmd_amm_positions(cfg, &address, json).await,
         Cmd::Quote {
@@ -178,7 +178,7 @@ async fn main() -> Result<()> {
             output_mint,
             amount,
             slippage_bps,
-        } => cmd_quote(&input_mint, &output_mint, amount, slippage_bps).await,
+        } => cmd_quote(&input_mint, &output_mint, amount, slippage_bps, json).await,
         Cmd::Swap {
             input_mint,
             output_mint,
@@ -300,7 +300,7 @@ async fn cmd_balance(cfg: Config, address: &str, json: bool) -> Result<()> {
     Ok(())
 }
 
-async fn cmd_clmm_pool(cfg: Config, address: &str) -> Result<()> {
+async fn cmd_clmm_pool(cfg: Config, address: &str, json: bool) -> Result<()> {
     let pool_addr = parse_pubkey(address)?;
     info!(rpc = %cfg.rpc.http_url, "connecting");
     let rpc = DefiboardRpc::new(cfg.rpc.http_url.clone());
@@ -318,6 +318,22 @@ async fn cmd_clmm_pool(cfg: Config, address: &str) -> Result<()> {
         .unwrap_or_default();
     let p0 = usd.get(&m0).copied().unwrap_or(0.0);
     let p1 = usd.get(&m1).copied().unwrap_or(0.0);
+
+    if json {
+        let out = serde_json::json!({
+            "pool": snap.pool.to_string(),
+            "kind": "clmm",
+            "token_0": { "mint": m0, "decimals": snap.decimals_0, "price_usd": p0 },
+            "token_1": { "mint": m1, "decimals": snap.decimals_1, "price_usd": p1 },
+            "liquidity": snap.liquidity.to_string(),
+            "sqrt_price_x64": snap.sqrt_price_x64.to_string(),
+            "tick_current": snap.tick_current,
+            "tick_spacing": snap.tick_spacing,
+            "price_ui": snap.price_ui,
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
 
     println!("Raydium CLMM pool: {}", snap.pool);
     println!(
@@ -644,10 +660,16 @@ async fn cmd_quote(
     output_mint: &str,
     amount: u64,
     slippage_bps: u32,
+    json: bool,
 ) -> Result<()> {
     let q = fetch_quote(input_mint, output_mint, amount, slippage_bps)
         .await
         .context("fetch jupiter quote")?;
+    if json {
+        // `Quote` is itself the Jupiter response; serialize it verbatim.
+        println!("{}", serde_json::to_string_pretty(&q)?);
+        return Ok(());
+    }
     print_quote(&q);
     Ok(())
 }
@@ -749,7 +771,7 @@ async fn cmd_swap(
     Ok(())
 }
 
-async fn cmd_pool(cfg: Config, address: &str) -> Result<()> {
+async fn cmd_pool(cfg: Config, address: &str, json: bool) -> Result<()> {
     let pool_addr = parse_pubkey(address)?;
     info!(rpc = %cfg.rpc.http_url, "connecting");
     let rpc = DefiboardRpc::new(cfg.rpc.http_url.clone());
@@ -771,6 +793,32 @@ async fn cmd_pool(cfg: Config, address: &str) -> Result<()> {
     let coin_value = snap.reserves.coin_ui() * coin_price;
     let pc_value = snap.reserves.pc_ui() * pc_price;
     let tvl = coin_value + pc_value;
+
+    if json {
+        let out = serde_json::json!({
+            "pool": snap.pool.to_string(),
+            "kind": "amm_v4",
+            "lp_mint": snap.lp_mint.to_string(),
+            "coin": {
+                "mint": coin_mint_s,
+                "decimals": snap.coin_decimals,
+                "reserve_ui": snap.reserves.coin_ui(),
+                "price_usd": coin_price,
+                "value_usd": coin_value,
+            },
+            "pc": {
+                "mint": pc_mint_s,
+                "decimals": snap.pc_decimals,
+                "reserve_ui": snap.reserves.pc_ui(),
+                "price_usd": pc_price,
+                "value_usd": pc_value,
+            },
+            "price_pc_per_coin": snap.reserves.price_pc_per_coin(),
+            "tvl_usd": tvl,
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
 
     println!("Raydium AMM pool: {}", snap.pool);
     println!("  coin mint: {}  ({} decimals)", snap.coin_mint, snap.coin_decimals);
