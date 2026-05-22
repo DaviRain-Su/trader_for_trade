@@ -1,19 +1,18 @@
-//! Dashboard view: renders a wallet portfolio and refreshes on demand.
+//! Dashboard view: tabbed Solana wallet UI (Portfolio / Positions / Activity).
 //!
 //! The data layer (`crate::data`) is built on Tokio (solana-rpc-client +
 //! reqwest), but gpui runs its own executor. We bridge the two by spawning the
 //! fetch on a Tokio runtime `Handle` and shipping the result back through a
 //! `oneshot` channel that the gpui task awaits — `oneshot::Receiver` is a plain
-//! future, pollable on any executor.
+//! future, pollable on any executor (see `load_into`).
 
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::data::{self, PortfolioView};
+use crate::data::{self, ActivityView, PortfolioView, PositionsView};
 use defiboard_core::rpc::DefiboardRpc;
 use defiboard_prices::PriceSource;
-use gpui::{
-    div, prelude::*, px, rgb, Context, SharedString, Window,
-};
+use gpui::{div, prelude::*, px, rgb, Context, SharedString, Window};
 use solana_sdk::pubkey::Pubkey;
 use tokio::runtime::Handle;
 
@@ -24,12 +23,32 @@ const TEXT: u32 = 0xc9d1d9;
 const MUTED: u32 = 0x8b949e;
 const ACCENT: u32 = 0x58a6ff;
 const GREEN: u32 = 0x3fb950;
+const RED: u32 = 0xf85149;
 
-pub enum Load {
+pub enum Load<T> {
     Idle,
     Loading,
-    Ready(PortfolioView),
+    Ready(T),
     Error(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Portfolio,
+    Positions,
+    Activity,
+}
+
+impl Tab {
+    const ALL: [Tab; 3] = [Tab::Portfolio, Tab::Positions, Tab::Activity];
+
+    fn title(self) -> &'static str {
+        match self {
+            Tab::Portfolio => "Portfolio",
+            Tab::Positions => "Positions",
+            Tab::Activity => "Activity",
+        }
+    }
 }
 
 pub struct Dashboard {
@@ -38,7 +57,10 @@ pub struct Dashboard {
     handle: Handle,
     wallet: Option<Pubkey>,
     rpc_url: SharedString,
-    portfolio: Load,
+    current_tab: Tab,
+    portfolio: Load<PortfolioView>,
+    positions: Load<PositionsView>,
+    activity: Load<ActivityView>,
 }
 
 impl Dashboard {
@@ -54,50 +76,109 @@ impl Dashboard {
             handle,
             wallet,
             rpc_url: rpc_url.into(),
+            current_tab: Tab::Portfolio,
             portfolio: Load::Idle,
+            positions: Load::Idle,
+            activity: Load::Idle,
         };
         if this.wallet.is_some() {
-            this.refresh(cx);
+            this.load_tab(Tab::Portfolio, cx);
         }
         this
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
-        let Some(owner) = self.wallet else {
-            return;
-        };
-        self.portfolio = Load::Loading;
-
+    /// Spawn `fut` on the Tokio runtime and feed its result back into `set`
+    /// once it lands, re-rendering the view.
+    fn load_into<T: Send + 'static>(
+        &self,
+        cx: &mut Context<Self>,
+        fut: impl std::future::Future<Output = anyhow::Result<T>> + Send + 'static,
+        set: impl Fn(&mut Self, Load<T>) + 'static,
+    ) {
         let (tx, rx) = futures::channel::oneshot::channel();
-        let rpc = self.rpc.clone();
-        let prices = self.prices.clone();
         self.handle.spawn(async move {
-            let res = data::fetch_portfolio(&rpc, &prices, &owner).await;
-            let _ = tx.send(res);
+            let _ = tx.send(fut.await);
         });
-
         cx.spawn(async move |this, cx| {
             let Ok(res) = rx.await else {
                 return;
             };
             this.update(cx, |this, cx| {
-                this.portfolio = match res {
-                    Ok(v) => Load::Ready(v),
-                    Err(e) => Load::Error(format!("{e:#}")),
-                };
+                set(
+                    this,
+                    match res {
+                        Ok(v) => Load::Ready(v),
+                        Err(e) => Load::Error(format!("{e:#}")),
+                    },
+                );
                 cx.notify();
             })
             .ok();
         })
         .detach();
+        cx.notify();
+    }
 
+    /// (Re)fetch the data backing `tab`.
+    fn load_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let Some(owner) = self.wallet else {
+            return;
+        };
+        let rpc = self.rpc.clone();
+        let prices = self.prices.clone();
+        match tab {
+            Tab::Portfolio => {
+                self.portfolio = Load::Loading;
+                self.load_into(
+                    cx,
+                    async move { data::fetch_portfolio(&rpc, &prices, &owner).await },
+                    |this, s| this.portfolio = s,
+                );
+            }
+            Tab::Positions => {
+                self.positions = Load::Loading;
+                self.load_into(
+                    cx,
+                    async move { data::fetch_positions(&rpc, &prices, &owner).await },
+                    |this, s| this.positions = s,
+                );
+            }
+            Tab::Activity => {
+                self.activity = Load::Loading;
+                self.load_into(
+                    cx,
+                    async move { data::fetch_activity(&rpc, &owner).await },
+                    |this, s| this.activity = s,
+                );
+            }
+        }
+    }
+
+    fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.current_tab = tab;
+        let is_idle = match tab {
+            Tab::Portfolio => matches!(self.portfolio, Load::Idle),
+            Tab::Positions => matches!(self.positions, Load::Idle),
+            Tab::Activity => matches!(self.activity, Load::Idle),
+        };
+        if is_idle {
+            self.load_tab(tab, cx);
+        }
         cx.notify();
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let total = match &self.portfolio {
-            Load::Ready(v) => format!("${:.2}", v.total_usd),
-            _ => "—".to_string(),
+        // TOTAL reflects the active tab's value (Activity has no $ total).
+        let total = match self.current_tab {
+            Tab::Portfolio => match &self.portfolio {
+                Load::Ready(v) => format!("${:.2}", v.total_usd),
+                _ => "—".to_string(),
+            },
+            Tab::Positions => match &self.positions {
+                Load::Ready(v) => format!("${:.2}", v.total_usd),
+                _ => "—".to_string(),
+            },
+            Tab::Activity => "—".to_string(),
         };
         let wallet = self
             .wallet
@@ -126,8 +207,18 @@ impl Dashboard {
                             .flex_row()
                             .gap_2()
                             .items_baseline()
-                            .child(div().text_color(rgb(TEXT)).font_weight(gpui::FontWeight::BOLD).child("defiboard"))
-                            .child(div().text_color(rgb(MUTED)).text_xs().child(self.rpc_url.clone())),
+                            .child(
+                                div()
+                                    .text_color(rgb(TEXT))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .child("defiboard"),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(MUTED))
+                                    .text_xs()
+                                    .child(self.rpc_url.clone()),
+                            ),
                     )
                     .child(div().text_color(rgb(ACCENT)).text_sm().child(wallet)),
             )
@@ -159,80 +250,174 @@ impl Dashboard {
                             .hover(|s| s.border_color(rgb(ACCENT)))
                             .active(|s| s.opacity(0.7))
                             .child("Refresh")
-                            .on_click(cx.listener(|this, _ev, _window, cx| this.refresh(cx))),
+                            .on_click(cx.listener(|this, _ev, _window, cx| {
+                                this.load_tab(this.current_tab, cx)
+                            })),
                     ),
             )
     }
 
-    fn render_body(&self) -> impl IntoElement {
-        let content = match &self.portfolio {
-            Load::Idle => div()
-                .text_color(rgb(MUTED))
-                .child("Pass --wallet <pubkey> to load a portfolio.")
-                .into_any_element(),
-            Load::Loading => div().text_color(rgb(MUTED)).child("loading…").into_any_element(),
-            Load::Error(e) => div()
-                .text_color(rgb(0xf85149))
-                .child(format!("error: {e}"))
-                .into_any_element(),
-            Load::Ready(view) => self.render_table(view).into_any_element(),
-        };
-
-        div().flex().flex_col().flex_1().p_4().child(content)
-    }
-
-    fn render_table(&self, view: &PortfolioView) -> impl IntoElement {
-        let header = div()
+    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = self.current_tab;
+        div()
             .flex()
             .flex_row()
             .w_full()
-            .px_2()
-            .py_1()
-            .text_xs()
-            .text_color(rgb(MUTED))
-            .border_b_1()
-            .border_color(rgb(BORDER))
-            .child(div().w(px(220.0)).child("ASSET"))
-            .child(div().flex_1().text_right().child("AMOUNT"))
-            .child(div().w(px(140.0)).text_right().child("PRICE"))
-            .child(div().w(px(160.0)).text_right().child("VALUE"));
+            .gap_1()
+            .px_4()
+            .pt_3()
+            .bg(rgb(PANEL))
+            .children(Tab::ALL.map(|tab| {
+                let selected = tab == current;
+                div()
+                    .id(SharedString::from(tab.title()))
+                    .px_4()
+                    .py_2()
+                    .cursor_pointer()
+                    .border_b_2()
+                    .border_color(rgb(if selected { ACCENT } else { PANEL }))
+                    .text_color(rgb(if selected { TEXT } else { MUTED }))
+                    .hover(|s| s.text_color(rgb(TEXT)))
+                    .child(tab.title())
+                    .on_click(cx.listener(move |this, _ev, _window, cx| this.select_tab(tab, cx)))
+            }))
+    }
+
+    fn render_body(&self) -> impl IntoElement {
+        let content = match self.current_tab {
+            Tab::Portfolio => self.render_load(&self.portfolio, Self::render_portfolio),
+            Tab::Positions => self.render_load(&self.positions, Self::render_positions),
+            Tab::Activity => self.render_load(&self.activity, Self::render_activity),
+        };
+        div().flex().flex_col().flex_1().p_4().child(content)
+    }
+
+    /// Map a `Load<T>` to an element, delegating the `Ready` case to `ready`.
+    fn render_load<T>(
+        &self,
+        state: &Load<T>,
+        ready: impl Fn(&T) -> gpui::AnyElement,
+    ) -> gpui::AnyElement {
+        match state {
+            Load::Idle => div()
+                .text_color(rgb(MUTED))
+                .child("Pass --wallet <pubkey> to load data.")
+                .into_any_element(),
+            Load::Loading => div()
+                .text_color(rgb(MUTED))
+                .child("loading…")
+                .into_any_element(),
+            Load::Error(e) => div()
+                .text_color(rgb(RED))
+                .child(format!("error: {e}"))
+                .into_any_element(),
+            Load::Ready(v) => ready(v),
+        }
+    }
+
+    fn render_portfolio(view: &PortfolioView) -> gpui::AnyElement {
+        let header = table_header([
+            ("ASSET", 220.0, false),
+            ("AMOUNT", 0.0, true),
+            ("PRICE", 140.0, true),
+            ("VALUE", 160.0, true),
+        ]);
 
         let rows = view.rows.iter().enumerate().map(|(i, r)| {
-            div()
-                .flex()
-                .flex_row()
-                .w_full()
-                .px_2()
-                .py_1()
-                .text_sm()
-                .text_color(rgb(TEXT))
-                .when(i % 2 == 1, |s| s.bg(rgb(PANEL)))
-                .child(div().w(px(220.0)).child(SharedString::from(r.symbol_or_mint.clone())))
-                .child(div().flex_1().text_right().child(format!("{:.6}", r.ui_amount)))
-                .child(
-                    div()
-                        .w(px(140.0))
-                        .text_right()
-                        .text_color(rgb(MUTED))
-                        .child(format!("${:.4}", r.usd_price)),
-                )
-                .child(div().w(px(160.0)).text_right().child(format!("${:.2}", r.usd_value)))
+            table_row(i)
+                .child(cell_l(220.0, r.symbol_or_mint.clone()))
+                .child(cell_grow(format!("{:.6}", r.ui_amount)))
+                .child(cell_r_muted(140.0, format!("${:.4}", r.usd_price)))
+                .child(cell_r(160.0, format!("${:.2}", r.usd_value)))
         });
 
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .child(header)
-            .child(
-                div()
-                    .id("rows")
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .overflow_y_scroll()
-                    .children(rows),
-            )
+        scroll_table(header, rows)
+    }
+
+    fn render_positions(view: &PositionsView) -> gpui::AnyElement {
+        if view.rows.is_empty() {
+            return div()
+                .text_color(rgb(MUTED))
+                .child("No Raydium AMM/CLMM positions found.")
+                .into_any_element();
+        }
+
+        let header = table_header([
+            ("TYPE", 70.0, false),
+            ("PAIR", 200.0, false),
+            ("RANGE", 0.0, false),
+            ("AMOUNTS", 200.0, true),
+            ("VALUE", 140.0, true),
+        ]);
+
+        let rows = view.rows.iter().enumerate().map(|(i, r)| {
+            let range = match r.range {
+                Some((lo, hi, in_range)) => {
+                    format!("[{}, {}] {}", lo, hi, if in_range { "✓" } else { "✗" })
+                }
+                None => "—".to_string(),
+            };
+            let range_color = match r.range {
+                Some((_, _, true)) => GREEN,
+                Some((_, _, false)) => RED,
+                None => MUTED,
+            };
+            table_row(i)
+                .child(cell_l(70.0, r.kind.label().to_string()))
+                .child(cell_l(200.0, r.pair.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .px_1()
+                        .text_color(rgb(range_color))
+                        .child(range),
+                )
+                .child(cell_r(
+                    200.0,
+                    format!("{:.4} / {:.4}", r.amount_0_ui, r.amount_1_ui),
+                ))
+                .child(cell_r(140.0, format!("${:.2}", r.value_usd)))
+        });
+
+        scroll_table(header, rows)
+    }
+
+    fn render_activity(view: &ActivityView) -> gpui::AnyElement {
+        if view.rows.is_empty() {
+            return div()
+                .text_color(rgb(MUTED))
+                .child("No recent transactions.")
+                .into_any_element();
+        }
+
+        let header = table_header([
+            ("SIGNATURE", 200.0, false),
+            ("SLOT", 120.0, false),
+            ("AGE", 0.0, false),
+            ("STATUS", 100.0, true),
+        ]);
+
+        let rows = view.rows.iter().enumerate().map(|(i, r)| {
+            let (status, color) = if r.err {
+                ("fail", RED)
+            } else {
+                ("ok", GREEN)
+            };
+            table_row(i)
+                .child(cell_l(200.0, data::short_addr(&r.signature)))
+                .child(cell_l(120.0, r.slot.to_string()))
+                .child(div().flex_1().px_1().text_color(rgb(MUTED)).child(age(r.block_time)))
+                .child(
+                    div()
+                        .w(px(100.0))
+                        .px_1()
+                        .text_right()
+                        .text_color(rgb(color))
+                        .child(status),
+                )
+        });
+
+        scroll_table(header, rows)
     }
 }
 
@@ -246,6 +431,111 @@ impl Render for Dashboard {
             .text_color(rgb(TEXT))
             .font_family("Helvetica")
             .child(self.render_header(cx))
+            .child(self.render_tabs(cx))
             .child(self.render_body())
+    }
+}
+
+// --------- table element helpers --------------------------------------------
+
+/// A header cell: `(label, fixed_width_px, right_aligned)`. Width `0.0` means
+/// flex-grow to fill remaining space.
+fn table_header<const N: usize>(cols: [(&'static str, f32, bool); N]) -> gpui::Stateful<gpui::Div> {
+    let mut row = div()
+        .id("thead")
+        .flex()
+        .flex_row()
+        .w_full()
+        .px_2()
+        .py_1()
+        .text_xs()
+        .text_color(rgb(MUTED))
+        .border_b_1()
+        .border_color(rgb(BORDER));
+    for (label, width, right) in cols {
+        let mut c = div().px_1();
+        c = if width == 0.0 { c.flex_1() } else { c.w(px(width)) };
+        if right {
+            c = c.text_right();
+        }
+        row = row.child(c.child(label));
+    }
+    row
+}
+
+fn table_row(i: usize) -> gpui::Div {
+    div()
+        .flex()
+        .flex_row()
+        .w_full()
+        .px_2()
+        .py_1()
+        .text_sm()
+        .text_color(rgb(TEXT))
+        .when(i % 2 == 1, |s| s.bg(rgb(PANEL)))
+}
+
+fn scroll_table(
+    header: gpui::Stateful<gpui::Div>,
+    rows: impl IntoIterator<Item = gpui::Div>,
+) -> gpui::AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .child(header)
+        .child(
+            div()
+                .id("rows")
+                .flex()
+                .flex_col()
+                .w_full()
+                .flex_1()
+                .overflow_y_scroll()
+                .children(rows),
+        )
+        .into_any_element()
+}
+
+fn cell_l(width: f32, text: impl Into<SharedString>) -> gpui::Div {
+    div().w(px(width)).px_1().child(text.into())
+}
+
+fn cell_r(width: f32, text: impl Into<SharedString>) -> gpui::Div {
+    div().w(px(width)).px_1().text_right().child(text.into())
+}
+
+fn cell_r_muted(width: f32, text: impl Into<SharedString>) -> gpui::Div {
+    div()
+        .w(px(width))
+        .px_1()
+        .text_right()
+        .text_color(rgb(MUTED))
+        .child(text.into())
+}
+
+fn cell_grow(text: impl Into<SharedString>) -> gpui::Div {
+    div().flex_1().px_1().text_right().child(text.into())
+}
+
+fn age(block_time: Option<i64>) -> String {
+    let Some(bt) = block_time else {
+        return "—".to_string();
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let secs = (now - bt).max(0);
+    if secs < 60 {
+        format!("{secs}s ago")
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else if secs < 86400 {
+        format!("{}h ago", secs / 3600)
+    } else {
+        format!("{}d ago", secs / 86400)
     }
 }

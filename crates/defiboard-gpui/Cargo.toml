@@ -18,6 +18,7 @@ defiboard-protocols.workspace = true
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 
 solana-sdk.workspace = true
+solana-rpc-client.workspace = true
 tokio.workspace = true
 futures.workspace = true
 anyhow.workspace = true

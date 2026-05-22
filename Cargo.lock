@@ -2144,6 +2144,7 @@ dependencies = [
  "defiboard-protocols",
  "futures",
  "gpui",
+ "solana-rpc-client",
  "solana-sdk",
  "tokio",
  "tracing",

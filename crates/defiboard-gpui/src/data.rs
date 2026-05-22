@@ -5,7 +5,9 @@ use anyhow::{Context, Result};
 use defiboard_core::model::WalletSnapshot;
 use defiboard_core::rpc::DefiboardRpc;
 use defiboard_prices::PriceSource;
+use defiboard_protocols::raydium::{amm, clmm};
 use solana_sdk::pubkey::Pubkey;
+use std::collections::HashMap;
 
 const NATIVE_SOL_MINT: &str = "So11111111111111111111111111111111111111112";
 
@@ -63,6 +65,156 @@ pub async fn fetch_portfolio(
     let total = rows.iter().map(|r| r.usd_value).sum();
 
     Ok(PortfolioView { total_usd: total, rows })
+}
+
+// --------- Positions ---------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PositionKind {
+    Amm,
+    Clmm,
+}
+
+impl PositionKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            PositionKind::Amm => "AMM",
+            PositionKind::Clmm => "CLMM",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PositionRow {
+    pub kind: PositionKind,
+    pub pair: String,
+    /// Tick range (lower, upper, in_range). `None` for AMM positions.
+    pub range: Option<(i32, i32, bool)>,
+    pub amount_0_ui: f64,
+    pub amount_1_ui: f64,
+    pub value_usd: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct PositionsView {
+    pub total_usd: f64,
+    pub rows: Vec<PositionRow>,
+}
+
+pub async fn fetch_positions(
+    rpc: &DefiboardRpc,
+    prices: &PriceSource,
+    owner: &Pubkey,
+) -> Result<PositionsView> {
+    // Fire CLMM and AMM scans concurrently; surface partial data if one fails.
+    let clmm_fut = clmm::find_positions_for_wallet(rpc, owner);
+    let amm_fut = amm::find_amm_positions(rpc, owner);
+    let (clmm_res, amm_res) = tokio::join!(clmm_fut, amm_fut);
+
+    let mut rows: Vec<PositionRow> = Vec::new();
+    let mut total = 0.0;
+
+    if let Ok(clmm_positions) = clmm_res {
+        if !clmm_positions.is_empty() {
+            let mut pools: HashMap<Pubkey, clmm::ClmmPoolSnapshot> = HashMap::new();
+            let mut mints: Vec<String> = Vec::new();
+            for p in &clmm_positions {
+                if !pools.contains_key(&p.pool_id) {
+                    if let Ok(snap) = clmm::fetch_pool(rpc, &p.pool_id).await {
+                        mints.push(snap.token_mint_0.to_string());
+                        mints.push(snap.token_mint_1.to_string());
+                        pools.insert(p.pool_id, snap);
+                    }
+                }
+            }
+            let usd = prices.prices_usd(&mints).await.unwrap_or_default();
+            for p in &clmm_positions {
+                let Some(pool) = pools.get(&p.pool_id) else {
+                    continue;
+                };
+                let a0_ui = p.amount_0_raw as f64 / 10f64.powi(pool.decimals_0 as i32);
+                let a1_ui = p.amount_1_raw as f64 / 10f64.powi(pool.decimals_1 as i32);
+                let p0 = usd.get(&pool.token_mint_0.to_string()).copied().unwrap_or(0.0);
+                let p1 = usd.get(&pool.token_mint_1.to_string()).copied().unwrap_or(0.0);
+                let v = a0_ui * p0 + a1_ui * p1;
+                total += v;
+                rows.push(PositionRow {
+                    kind: PositionKind::Clmm,
+                    pair: format!(
+                        "{} / {}",
+                        short_addr(&pool.token_mint_0.to_string()),
+                        short_addr(&pool.token_mint_1.to_string())
+                    ),
+                    range: Some((p.tick_lower, p.tick_upper, p.in_range)),
+                    amount_0_ui: a0_ui,
+                    amount_1_ui: a1_ui,
+                    value_usd: v,
+                });
+            }
+        }
+    }
+
+    if let Ok(amm_view) = amm_res {
+        for p in &amm_view.positions {
+            total += p.value_usd;
+            rows.push(PositionRow {
+                kind: PositionKind::Amm,
+                pair: p.pair_label.clone(),
+                range: None,
+                amount_0_ui: p.user_amount_a,
+                amount_1_ui: p.user_amount_b,
+                value_usd: p.value_usd,
+            });
+        }
+    }
+
+    rows.sort_by(|a, b| {
+        b.value_usd
+            .partial_cmp(&a.value_usd)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    Ok(PositionsView { total_usd: total, rows })
+}
+
+// --------- Activity ----------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct ActivityRow {
+    pub signature: String,
+    pub slot: u64,
+    pub block_time: Option<i64>,
+    pub err: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActivityView {
+    pub rows: Vec<ActivityRow>,
+}
+
+pub async fn fetch_activity(rpc: &DefiboardRpc, owner: &Pubkey) -> Result<ActivityView> {
+    use solana_rpc_client::rpc_client::GetConfirmedSignaturesForAddress2Config;
+    let cfg = GetConfirmedSignaturesForAddress2Config {
+        limit: Some(25),
+        ..Default::default()
+    };
+    let sigs = rpc
+        .inner()
+        .get_signatures_for_address_with_config(owner, cfg)
+        .await
+        .context("get_signatures_for_address")?;
+
+    let rows = sigs
+        .into_iter()
+        .map(|s| ActivityRow {
+            signature: s.signature,
+            slot: s.slot,
+            block_time: s.block_time,
+            err: s.err.is_some(),
+        })
+        .collect();
+
+    Ok(ActivityView { rows })
 }
 
 pub fn short_addr(s: &str) -> String {
