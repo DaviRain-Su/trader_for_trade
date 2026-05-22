@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: build & test (linux, no GUI)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      # keyring (defiboard-passkey-gateway) wants a D-Bus secret-service backend.
+      - name: System deps
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+
+      # gpui needs a display/GPU stack we don't provision here; it's built on
+      # macOS in the `gui` job instead.
+      - name: Build
+        run: cargo build --workspace --exclude defiboard-gpui --locked
+      - name: Test
+        run: cargo test --workspace --exclude defiboard-gpui --locked
+
+      # Informational only — the existing tree isn't rustfmt-clean and carries
+      # known clippy lints, so these report without gating.
+      - name: Rustfmt
+        run: cargo fmt --all --check
+        continue-on-error: true
+      - name: Clippy
+        run: cargo clippy --workspace --exclude defiboard-gpui --all-targets
+        continue-on-error: true
+
+  gui:
+    name: build GUI (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # runtime_shaders compiles Metal shaders at runtime, so no Metal Toolchain
+      # is needed at build time.
+      - name: Build GUI
+        run: cargo build -p defiboard-gpui --locked
