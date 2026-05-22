@@ -15,6 +15,14 @@ use gpui::{
 };
 use solana_sdk::pubkey::Pubkey;
 
+#[derive(Copy, Clone, Debug, clap::ValueEnum)]
+enum Backend {
+    /// Local keypair file. Opt-in: only enables signing when --keypair is given.
+    Memory,
+    /// Turnkey HSM via DEFIBOARD_TURNKEY_* env or the [wallet.turnkey] config.
+    Turnkey,
+}
+
 #[derive(Parser)]
 #[command(version, about = "defiboard desktop dashboard")]
 struct Cli {
@@ -30,8 +38,13 @@ struct Cli {
     #[arg(long)]
     config: Option<PathBuf>,
 
-    /// Path to a Solana keypair JSON. Loading it ENABLES swap execution
-    /// (signing + broadcasting). Without it, the Swap tab is quote-only.
+    /// Signing backend for swap execution. `memory` needs --keypair; `turnkey`
+    /// reads DEFIBOARD_TURNKEY_* env or [wallet.turnkey] config.
+    #[arg(long, value_enum, default_value = "memory")]
+    backend: Backend,
+
+    /// Path to a Solana keypair JSON (memory backend). Loading it ENABLES swap
+    /// execution (signing + broadcasting). Without it, the Swap tab is quote-only.
     #[arg(long)]
     keypair: Option<PathBuf>,
 }
@@ -47,23 +60,33 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let cfg = Config::load_or_default(cli.config.as_deref()).context("loading config")?;
 
-    let rpc_url = cli.rpc.unwrap_or(cfg.rpc.http_url);
+    let rpc_url = cli.rpc.unwrap_or_else(|| cfg.rpc.http_url.clone());
     let wallet = match cli.wallet {
         Some(s) => Some(s.parse::<Pubkey>().context("parse --wallet pubkey")?),
         None => None,
     };
 
-    // Signing wallet is opt-in via --keypair. A load failure is non-fatal: the
-    // app still runs, with swap execution disabled.
-    let signing_wallet = match cli.keypair {
-        Some(path) => match defiboard_wallet::memory::load_from_file(&path) {
+    // Signing is opt-in. memory requires --keypair (so the default launch can't
+    // sign); turnkey is itself an explicit choice. A load failure is non-fatal —
+    // the app still runs, with swap execution disabled.
+    let signing_wallet = match cli.backend {
+        Backend::Memory => match cli.keypair {
+            Some(path) => match defiboard_wallet::memory::load_from_file(&path) {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    tracing::warn!(error = %format!("{e:#}"), "failed to load --keypair; swap execution disabled");
+                    None
+                }
+            },
+            None => None,
+        },
+        Backend::Turnkey => match defiboard_wallet::resolve::turnkey_wallet(&cfg) {
             Ok(w) => Some(w),
             Err(e) => {
-                tracing::warn!(error = %format!("{e:#}"), "failed to load --keypair; swap execution disabled");
+                tracing::warn!(error = %format!("{e:#}"), "failed to load turnkey wallet; swap execution disabled");
                 None
             }
         },
-        None => None,
     };
 
     // gpui owns the main thread; the data layer needs Tokio. Run a multi-thread

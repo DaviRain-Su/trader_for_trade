@@ -9,6 +9,7 @@ use solana_sdk::pubkey::Pubkey;
 use std::sync::Arc;
 
 pub mod memory;
+pub mod resolve;
 pub mod turnkey;
 
 #[derive(Clone)]

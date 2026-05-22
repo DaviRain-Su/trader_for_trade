@@ -6,7 +6,7 @@ use defiboard_core::{config::Config, model::parse_pubkey, rpc::DefiboardRpc};
 use defiboard_prices::PriceSource;
 use defiboard_protocols::raydium::{amm, clmm};
 use defiboard_swap::{fetch_quote, fetch_swap_tx, send_and_confirm, sign_versioned_transaction, SendStatus};
-use defiboard_wallet::{memory, turnkey, Wallet};
+use defiboard_wallet::{turnkey, Wallet};
 use std::path::PathBuf;
 use tracing::info;
 
@@ -425,16 +425,8 @@ fn load_wallet(
     session_label: &str,
 ) -> Result<Wallet> {
     match backend {
-        Backend::Memory => {
-            if let Some(p) = keypair_override {
-                return memory::load_from_file(p);
-            }
-            if let Some(p) = cfg.wallet.keypair_path.as_ref() {
-                return memory::load_from_file(p);
-            }
-            memory::load_default()
-        }
-        Backend::Turnkey => load_turnkey_wallet(cfg),
+        Backend::Memory => defiboard_wallet::resolve::memory_wallet(cfg, keypair_override),
+        Backend::Turnkey => defiboard_wallet::resolve::turnkey_wallet(cfg),
         Backend::Session => load_session_wallet(session_provider, session_label),
     }
 }
@@ -479,55 +471,6 @@ fn load_session_wallet(provider: SessionProvider, label: &str) -> Result<Wallet>
             "Mock sessions can't sign — they're for gateway tests only"
         )),
     }
-}
-
-fn load_turnkey_wallet(cfg: &Config) -> Result<Wallet> {
-    // Env wins if any DEFIBOARD_TURNKEY_* var is set.
-    if let Some(creds) = turnkey::TurnkeyCreds::from_env().context("read DEFIBOARD_TURNKEY_* env")? {
-        return turnkey::make_wallet(creds);
-    }
-
-    let tk = cfg
-        .wallet
-        .turnkey
-        .as_ref()
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "--backend turnkey: no [wallet.turnkey] in config and no \
-                 DEFIBOARD_TURNKEY_* env vars set. Run `defiboard wallet-help`."
-            )
-        })?;
-
-    let api_public_key = tk
-        .api_public_key
-        .clone()
-        .ok_or_else(|| anyhow::anyhow!("[wallet.turnkey].api_public_key required"))?;
-    let api_private_key = turnkey::resolve_inline_or_file(
-        tk.api_private_key.as_deref(),
-        tk.api_private_key_path.as_ref(),
-        "[wallet.turnkey].api_private_key{,_path}",
-    )?;
-    let organization_id = tk
-        .organization_id
-        .clone()
-        .ok_or_else(|| anyhow::anyhow!("[wallet.turnkey].organization_id required"))?;
-    let private_key_id = tk
-        .private_key_id
-        .clone()
-        .ok_or_else(|| anyhow::anyhow!("[wallet.turnkey].private_key_id required"))?;
-    let public_key = tk
-        .public_key
-        .clone()
-        .ok_or_else(|| anyhow::anyhow!("[wallet.turnkey].public_key required"))?;
-
-    turnkey::make_wallet(turnkey::TurnkeyCreds {
-        api_public_key,
-        api_private_key,
-        organization_id,
-        private_key_id,
-        public_key,
-        api_base_url: tk.api_base_url.clone(),
-    })
 }
 
 fn cmd_session(sub: SessionCmd) -> Result<()> {
