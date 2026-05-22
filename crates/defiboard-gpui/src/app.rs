@@ -16,7 +16,8 @@ use defiboard_prices::PriceSource;
 use defiboard_swap::Quote;
 use defiboard_wallet::Wallet;
 use gpui::{
-    div, prelude::*, px, rgb, Context, MouseButton, PromptLevel, SharedString, Timer, Window,
+    div, prelude::*, px, rgb, ClipboardItem, Context, MouseButton, PromptLevel, SharedString,
+    Timer, Window,
 };
 use solana_sdk::pubkey::Pubkey;
 use tokio::runtime::Handle;
@@ -450,7 +451,12 @@ impl Dashboard {
 
         let rows = view.rows.iter().enumerate().map(|(i, r)| {
             table_row(i)
-                .child(cell_l(220.0, r.symbol_or_mint.clone()))
+                .child(
+                    div()
+                        .w(px(220.0))
+                        .px_1()
+                        .child(copyable(r.mint.clone(), r.symbol_or_mint.clone())),
+                )
                 .child(cell_grow(format!("{:.6}", r.ui_amount)))
                 .child(cell_r_muted(140.0, format!("${:.4}", r.usd_price)))
                 .child(cell_r(160.0, format!("${:.2}", r.usd_value)))
@@ -529,7 +535,12 @@ impl Dashboard {
                 ("ok", GREEN)
             };
             table_row(i)
-                .child(cell_l(200.0, data::short_addr(&r.signature)))
+                .child(
+                    div()
+                        .w(px(200.0))
+                        .px_1()
+                        .child(copyable(r.signature.clone(), data::short_addr(&r.signature))),
+                )
                 .child(cell_l(120.0, r.slot.to_string()))
                 .child(div().flex_1().px_1().text_color(rgb(MUTED)).child(age(r.block_time)))
                 .child(
@@ -854,7 +865,8 @@ impl Dashboard {
     }
 
     fn render_pool_detail(d: &PoolDetail) -> gpui::AnyElement {
-        let rows: Vec<(&'static str, String)> = match d {
+        // (label, value, is_address) — address rows render as copyable spans.
+        let rows: Vec<(&'static str, String, bool)> = match d {
             PoolDetail::Amm {
                 pool,
                 coin_mint,
@@ -864,14 +876,14 @@ impl Dashboard {
                 price,
                 tvl_usd,
             } => vec![
-                ("Type", "Raydium AMM v4".to_string()),
-                ("Pool", pool.clone()),
-                ("Coin mint", coin_mint.clone()),
-                ("PC mint", pc_mint.clone()),
-                ("Coin reserve", format!("{:.6}", coin_ui)),
-                ("PC reserve", format!("{:.6}", pc_ui)),
-                ("Price (pc/coin)", format!("{:.6}", price)),
-                ("TVL", format!("${:.2}", tvl_usd)),
+                ("Type", "Raydium AMM v4".to_string(), false),
+                ("Pool", pool.clone(), true),
+                ("Coin mint", coin_mint.clone(), true),
+                ("PC mint", pc_mint.clone(), true),
+                ("Coin reserve", format!("{:.6}", coin_ui), false),
+                ("PC reserve", format!("{:.6}", pc_ui), false),
+                ("Price (pc/coin)", format!("{:.6}", price), false),
+                ("TVL", format!("${:.2}", tvl_usd), false),
             ],
             PoolDetail::Clmm {
                 pool,
@@ -882,14 +894,14 @@ impl Dashboard {
                 tick_spacing,
                 price_ui,
             } => vec![
-                ("Type", "Raydium CLMM".to_string()),
-                ("Pool", pool.clone()),
-                ("Token 0", token_0.clone()),
-                ("Token 1", token_1.clone()),
-                ("Liquidity", liquidity.to_string()),
-                ("Tick current", tick_current.to_string()),
-                ("Tick spacing", tick_spacing.to_string()),
-                ("Price (t1/t0)", format!("{:.6}", price_ui)),
+                ("Type", "Raydium CLMM".to_string(), false),
+                ("Pool", pool.clone(), true),
+                ("Token 0", token_0.clone(), true),
+                ("Token 1", token_1.clone(), true),
+                ("Liquidity", liquidity.to_string(), false),
+                ("Tick current", tick_current.to_string(), false),
+                ("Tick spacing", tick_spacing.to_string(), false),
+                ("Price (t1/t0)", format!("{:.6}", price_ui), false),
             ],
         };
 
@@ -897,7 +909,22 @@ impl Dashboard {
             .flex()
             .flex_col()
             .w_full()
-            .children(rows.into_iter().map(kv_row))
+            .children(rows.into_iter().map(|(k, v, is_addr)| {
+                let value: gpui::AnyElement = if is_addr {
+                    copyable(v.clone(), v).into_any_element()
+                } else {
+                    div().child(v).into_any_element()
+                };
+                div()
+                    .flex()
+                    .flex_row()
+                    .w_full()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .child(div().w(px(160.0)).text_color(rgb(MUTED)).text_sm().child(k))
+                    .child(div().flex_1().text_sm().child(value))
+            }))
             .into_any_element()
     }
 }
@@ -999,6 +1026,21 @@ fn cell_r_muted(width: f32, text: impl Into<SharedString>) -> gpui::Div {
 
 fn cell_grow(text: impl Into<SharedString>) -> gpui::Div {
     div().flex_1().px_1().text_right().child(text.into())
+}
+
+/// A clickable span that copies `value` to the clipboard when clicked, showing
+/// `display`. Uses the `&mut App` handed to click listeners, so it needs no
+/// view state.
+fn copyable(value: String, display: impl Into<SharedString>) -> impl IntoElement {
+    let to_copy = value.clone();
+    div()
+        .id(SharedString::from(value))
+        .cursor_pointer()
+        .hover(|s| s.text_color(rgb(ACCENT)))
+        .child(display.into())
+        .on_click(move |_ev, _window, app| {
+            app.write_to_clipboard(ClipboardItem::new_string(to_copy.clone()));
+        })
 }
 
 /// A `label : value` row with a bottom divider.
@@ -1122,12 +1164,8 @@ fn render_outcome(outcome: &data::SwapOutcome) -> gpui::AnyElement {
         .gap_1()
         .child(div().text_color(rgb(color)).text_sm().child(label));
     if let Some(sig) = sig {
-        col = col.child(
-            div()
-                .text_color(rgb(ACCENT))
-                .text_xs()
-                .child(format!("https://solscan.io/tx/{sig}")),
-        );
+        let url = format!("https://solscan.io/tx/{sig}");
+        col = col.child(div().text_color(rgb(ACCENT)).text_xs().child(copyable(url.clone(), url)));
     }
     col.into_any_element()
 }
