@@ -29,6 +29,11 @@ struct Cli {
     /// Path to config file. Defaults to ~/.config/defiboard/config.toml
     #[arg(long)]
     config: Option<PathBuf>,
+
+    /// Path to a Solana keypair JSON. Loading it ENABLES swap execution
+    /// (signing + broadcasting). Without it, the Swap tab is quote-only.
+    #[arg(long)]
+    keypair: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {
@@ -45,6 +50,19 @@ fn main() -> Result<()> {
     let rpc_url = cli.rpc.unwrap_or(cfg.rpc.http_url);
     let wallet = match cli.wallet {
         Some(s) => Some(s.parse::<Pubkey>().context("parse --wallet pubkey")?),
+        None => None,
+    };
+
+    // Signing wallet is opt-in via --keypair. A load failure is non-fatal: the
+    // app still runs, with swap execution disabled.
+    let signing_wallet = match cli.keypair {
+        Some(path) => match defiboard_wallet::memory::load_from_file(&path) {
+            Ok(w) => Some(w),
+            Err(e) => {
+                tracing::warn!(error = %format!("{e:#}"), "failed to load --keypair; swap execution disabled");
+                None
+            }
+        },
         None => None,
     };
 
@@ -67,7 +85,17 @@ fn main() -> Result<()> {
                 }),
                 ..Default::default()
             },
-            |_window, cx| cx.new(|cx| Dashboard::new(handle.clone(), rpc_url.clone(), wallet, cx)),
+            |_window, cx| {
+                cx.new(|cx| {
+                    Dashboard::new(
+                        handle.clone(),
+                        rpc_url.clone(),
+                        wallet,
+                        signing_wallet.clone(),
+                        cx,
+                    )
+                })
+            },
         )
         .expect("failed to open window");
         cx.activate(true);

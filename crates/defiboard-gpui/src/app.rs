@@ -14,7 +14,10 @@ use crate::field::TextField;
 use defiboard_core::rpc::DefiboardRpc;
 use defiboard_prices::PriceSource;
 use defiboard_swap::Quote;
-use gpui::{div, prelude::*, px, rgb, Context, MouseButton, SharedString, Timer, Window};
+use defiboard_wallet::Wallet;
+use gpui::{
+    div, prelude::*, px, rgb, Context, MouseButton, PromptLevel, SharedString, Timer, Window,
+};
 use solana_sdk::pubkey::Pubkey;
 use tokio::runtime::Handle;
 
@@ -34,6 +37,14 @@ pub enum Load<T> {
     Idle,
     Loading,
     Ready(T),
+    Error(String),
+}
+
+/// State of a swap broadcast attempt (separate from the read-only quote).
+enum SwapExec {
+    Idle,
+    Working(String),
+    Done(data::SwapOutcome),
     Error(String),
 }
 
@@ -91,6 +102,8 @@ pub struct Dashboard {
     swap_out: TextField,
     swap_amount: TextField,
     quote: Load<Quote>,
+    signing_wallet: Option<Wallet>,
+    swap_exec: SwapExec,
 }
 
 impl Dashboard {
@@ -98,6 +111,7 @@ impl Dashboard {
         handle: Handle,
         rpc_url: String,
         wallet: Option<Pubkey>,
+        signing_wallet: Option<Wallet>,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self {
@@ -116,6 +130,8 @@ impl Dashboard {
             swap_out: TextField::new(cx.focus_handle(), "output mint"),
             swap_amount: TextField::new(cx.focus_handle(), "amount in atomic units"),
             quote: Load::Idle,
+            signing_wallet,
+            swap_exec: SwapExec::Idle,
         };
         if this.wallet.is_some() {
             this.load_tab(Tab::Portfolio, cx);
@@ -651,9 +667,84 @@ impl Dashboard {
             .gap_3()
             .child(form)
             .child(div().text_color(rgb(MUTED)).text_xs().child(
-                "Read-only Jupiter quote at 50 bps slippage. Amount is in atomic units.",
+                "Jupiter quote at 50 bps slippage. Amount is in atomic units.",
             ))
             .child(self.render_load(&self.quote, "Fill the form and get a quote.", render_quote))
+            .child(self.render_swap_exec(cx))
+    }
+
+    fn render_swap_exec(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let section = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap_2()
+            .pt_2()
+            .border_t_1()
+            .border_color(rgb(BORDER));
+
+        let Some(wallet) = self.signing_wallet.as_ref() else {
+            return section.child(div().text_color(rgb(MUTED)).text_xs().child(
+                "Swap execution disabled. Relaunch with --keypair <path> to sign and broadcast.",
+            ));
+        };
+
+        let signer = data::short_addr(&wallet.pubkey().to_string());
+        let can_exec = matches!(self.quote, Load::Ready(_));
+
+        let button = if can_exec {
+            div()
+                .id("swap-exec")
+                .px_3()
+                .py_1()
+                .bg(rgb(0x238636))
+                .rounded_md()
+                .cursor_pointer()
+                .text_sm()
+                .hover(|s| s.bg(rgb(0x2ea043)))
+                .active(|s| s.opacity(0.7))
+                .child("Execute swap")
+                .on_click(cx.listener(|this, _ev, window, cx| this.execute_swap(window, cx)))
+                .into_any_element()
+        } else {
+            div()
+                .px_3()
+                .py_1()
+                .bg(rgb(PANEL))
+                .rounded_md()
+                .text_sm()
+                .text_color(rgb(MUTED))
+                .child("Get a quote first")
+                .into_any_element()
+        };
+
+        let status = match &self.swap_exec {
+            SwapExec::Idle => div().into_any_element(),
+            SwapExec::Working(s) => div()
+                .text_color(rgb(MUTED))
+                .text_sm()
+                .child(s.clone())
+                .into_any_element(),
+            SwapExec::Error(e) => div()
+                .text_color(rgb(RED))
+                .text_sm()
+                .child(format!("error: {e}"))
+                .into_any_element(),
+            SwapExec::Done(outcome) => render_outcome(outcome),
+        };
+
+        section
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .w_full()
+                    .child(div().text_color(rgb(MUTED)).text_xs().child(format!("signer {signer}")))
+                    .child(button),
+            )
+            .child(status)
     }
 
     fn submit_quote(&mut self, cx: &mut Context<Self>) {
@@ -679,6 +770,73 @@ impl Dashboard {
             async move { defiboard_swap::fetch_quote(&input, &output, amount, 50).await },
             |this, s| this.quote = s,
         );
+    }
+
+    /// Broadcast the current quote. Gated behind a native confirmation prompt;
+    /// only proceeds if the user explicitly approves.
+    fn execute_swap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Load::Ready(quote) = &self.quote else {
+            return;
+        };
+        let Some(wallet) = self.signing_wallet.clone() else {
+            self.swap_exec =
+                SwapExec::Error("no signing wallet — relaunch with --keypair <path>".to_string());
+            cx.notify();
+            return;
+        };
+        let quote = quote.clone();
+        let rpc = self.rpc.clone();
+        let handle = self.handle.clone();
+
+        let detail = format!(
+            "Spends {} atomic units of {} for ~{} of {}. This sends a real transaction.",
+            quote.in_amount,
+            data::short_addr(&quote.input_mint),
+            quote.out_amount,
+            data::short_addr(&quote.output_mint),
+        );
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Broadcast this swap?",
+            Some(&detail),
+            &["Broadcast", "Cancel"],
+            cx,
+        );
+        self.swap_exec = SwapExec::Working("awaiting confirmation…".to_string());
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            if !matches!(answer.await, Ok(0)) {
+                this.update(cx, |this, cx| {
+                    this.swap_exec = SwapExec::Idle;
+                    cx.notify();
+                })
+                .ok();
+                return;
+            }
+            this.update(cx, |this, cx| {
+                this.swap_exec = SwapExec::Working("submitting…".to_string());
+                cx.notify();
+            })
+            .ok();
+
+            let (tx, rx) = futures::channel::oneshot::channel();
+            handle.spawn(async move {
+                let _ = tx.send(data::execute_swap(&rpc, &wallet, &quote).await);
+            });
+            let result = rx.await;
+
+            this.update(cx, |this, cx| {
+                this.swap_exec = match result {
+                    Ok(Ok(outcome)) => SwapExec::Done(outcome),
+                    Ok(Err(e)) => SwapExec::Error(format!("{e:#}")),
+                    Err(_) => SwapExec::Error("execution task cancelled".to_string()),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn render_pool_detail(d: &PoolDetail) -> gpui::AnyElement {
@@ -926,6 +1084,38 @@ fn render_quote(q: &Quote) -> gpui::AnyElement {
                 .children(steps),
         )
         .into_any_element()
+}
+
+fn render_outcome(outcome: &data::SwapOutcome) -> gpui::AnyElement {
+    use data::SwapOutcome;
+    let (label, color, sig) = match outcome {
+        SwapOutcome::Confirmed { signature, slot } => {
+            (format!("CONFIRMED at slot {slot}"), GREEN, Some(signature))
+        }
+        SwapOutcome::Failed { signature, err } => {
+            (format!("FAILED: {err}"), RED, Some(signature))
+        }
+        SwapOutcome::Expired { signature } => (
+            "EXPIRED (blockhash window passed)".to_string(),
+            MUTED,
+            Some(signature),
+        ),
+    };
+
+    let mut col = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().text_color(rgb(color)).text_sm().child(label));
+    if let Some(sig) = sig {
+        col = col.child(
+            div()
+                .text_color(rgb(ACCENT))
+                .text_xs()
+                .child(format!("https://solscan.io/tx/{sig}")),
+        );
+    }
+    col.into_any_element()
 }
 
 fn age(block_time: Option<i64>) -> String {

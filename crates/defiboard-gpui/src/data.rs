@@ -6,6 +6,8 @@ use defiboard_core::model::WalletSnapshot;
 use defiboard_core::rpc::DefiboardRpc;
 use defiboard_prices::PriceSource;
 use defiboard_protocols::raydium::{amm, clmm};
+use defiboard_swap::{fetch_swap_tx, send_and_confirm, sign_versioned_transaction, Quote, SendStatus};
+use defiboard_wallet::Wallet;
 use solana_sdk::pubkey::Pubkey;
 use std::collections::HashMap;
 
@@ -274,6 +276,53 @@ pub async fn fetch_pool_detail(
         tick_current: s.tick_current,
         tick_spacing: s.tick_spacing,
         price_ui: s.price_ui,
+    })
+}
+
+// --------- Swap execution ----------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub enum SwapOutcome {
+    Confirmed { signature: String, slot: u64 },
+    Failed { signature: String, err: String },
+    Expired { signature: String },
+}
+
+/// Build the swap tx for `quote`, sign it with `wallet`, broadcast, and wait
+/// for confirmation. This MOVES FUNDS — callers must gate it behind explicit
+/// user confirmation.
+pub async fn execute_swap(rpc: &DefiboardRpc, wallet: &Wallet, quote: &Quote) -> Result<SwapOutcome> {
+    let signer = match wallet {
+        Wallet::Signing(s) => s.clone(),
+        Wallet::Watch(_) => anyhow::bail!("watch-only wallet cannot sign"),
+    };
+    let user = signer.pubkey().to_string();
+
+    let swap = fetch_swap_tx(quote, &user).await.context("build swap tx")?;
+    if let Some(err) = &swap.simulation_error {
+        anyhow::bail!("Jupiter simulation failed: {err}");
+    }
+
+    let signed = sign_versioned_transaction(&swap.swap_transaction, signer.as_ref())
+        .await
+        .context("sign transaction")?;
+
+    let status = send_and_confirm(rpc, &signed, swap.last_valid_block_height)
+        .await
+        .context("send and confirm")?;
+
+    Ok(match status {
+        SendStatus::Confirmed { signature, slot } => SwapOutcome::Confirmed {
+            signature: signature.to_string(),
+            slot,
+        },
+        SendStatus::Failed { signature, err } => SwapOutcome::Failed {
+            signature: signature.to_string(),
+            err,
+        },
+        SendStatus::Expired { signature } => SwapOutcome::Expired {
+            signature: signature.to_string(),
+        },
     })
 }
 
