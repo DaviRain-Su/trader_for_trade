@@ -13,6 +13,7 @@ use crate::data::{self, ActivityView, PoolDetail, PortfolioView, PositionsView};
 use crate::field::TextField;
 use defiboard_core::rpc::DefiboardRpc;
 use defiboard_prices::PriceSource;
+use defiboard_swap::Quote;
 use gpui::{div, prelude::*, px, rgb, Context, MouseButton, SharedString, Timer, Window};
 use solana_sdk::pubkey::Pubkey;
 use tokio::runtime::Handle;
@@ -40,21 +41,38 @@ pub enum Load<T> {
 pub enum Tab {
     Portfolio,
     Pools,
+    Swap,
     Positions,
     Activity,
 }
 
 impl Tab {
-    const ALL: [Tab; 4] = [Tab::Portfolio, Tab::Pools, Tab::Positions, Tab::Activity];
+    const ALL: [Tab; 5] = [
+        Tab::Portfolio,
+        Tab::Pools,
+        Tab::Swap,
+        Tab::Positions,
+        Tab::Activity,
+    ];
 
     fn title(self) -> &'static str {
         match self {
             Tab::Portfolio => "Portfolio",
             Tab::Pools => "Pools",
+            Tab::Swap => "Swap",
             Tab::Positions => "Positions",
             Tab::Activity => "Activity",
         }
     }
+}
+
+/// Identifies a text input so generic key/focus handlers can route to it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldId {
+    Pool,
+    SwapIn,
+    SwapOut,
+    SwapAmount,
 }
 
 pub struct Dashboard {
@@ -69,6 +87,10 @@ pub struct Dashboard {
     activity: Load<ActivityView>,
     pool_field: TextField,
     pool: Load<PoolDetail>,
+    swap_in: TextField,
+    swap_out: TextField,
+    swap_amount: TextField,
+    quote: Load<Quote>,
 }
 
 impl Dashboard {
@@ -90,6 +112,10 @@ impl Dashboard {
             activity: Load::Idle,
             pool_field: TextField::new(cx.focus_handle(), "Raydium AMM/CLMM pool address"),
             pool: Load::Idle,
+            swap_in: TextField::new(cx.focus_handle(), "input mint (e.g. So111…1112 for SOL)"),
+            swap_out: TextField::new(cx.focus_handle(), "output mint"),
+            swap_amount: TextField::new(cx.focus_handle(), "amount in atomic units"),
+            quote: Load::Idle,
         };
         if this.wallet.is_some() {
             this.load_tab(Tab::Portfolio, cx);
@@ -189,8 +215,8 @@ impl Dashboard {
                     |this, s| this.activity = s,
                 );
             }
-            // Pools loads on explicit address submit, not on tab entry.
-            Tab::Pools => {}
+            // Pools/Swap load on explicit submit, not on tab entry.
+            Tab::Pools | Tab::Swap => {}
         }
     }
 
@@ -199,16 +225,17 @@ impl Dashboard {
             Tab::Portfolio => matches!(self.portfolio, Load::Idle),
             Tab::Positions => matches!(self.positions, Load::Idle),
             Tab::Activity => matches!(self.activity, Load::Idle),
-            Tab::Pools => false,
+            Tab::Pools | Tab::Swap => false,
         }
     }
 
     fn select_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.current_tab = tab;
-        if tab == Tab::Pools {
-            window.focus(&self.pool_field.focus);
-        } else if self.is_tab_idle(tab) {
-            self.load_tab(tab, cx);
+        match tab {
+            Tab::Pools => window.focus(&self.pool_field.focus),
+            Tab::Swap => window.focus(&self.swap_in.focus),
+            _ if self.is_tab_idle(tab) => self.load_tab(tab, cx),
+            _ => {}
         }
         cx.notify();
     }
@@ -247,7 +274,7 @@ impl Dashboard {
                 Load::Ready(v) => format!("${:.2}", v.total_usd),
                 _ => "—".to_string(),
             },
-            Tab::Activity | Tab::Pools => "—".to_string(),
+            Tab::Activity | Tab::Pools | Tab::Swap => "—".to_string(),
         };
         let wallet = self
             .wallet
@@ -365,6 +392,7 @@ impl Dashboard {
             }
             Tab::Activity => self.render_load(&self.activity, NEED_WALLET, Self::render_activity),
             Tab::Pools => self.render_pools(window, cx).into_any_element(),
+            Tab::Swap => self.render_swap(window, cx).into_any_element(),
         };
         div().flex().flex_col().flex_1().min_h_0().p_4().child(content)
     }
@@ -498,20 +526,40 @@ impl Dashboard {
         scroll_table(header, rows)
     }
 
-    fn render_pools(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .flex_1()
-            .min_h_0()
-            .gap_3()
-            .child(self.render_pool_field(window, cx))
-            .child(self.render_load(&self.pool, "Enter a pool address above.", Self::render_pool_detail))
+    fn field(&self, id: FieldId) -> &TextField {
+        match id {
+            FieldId::Pool => &self.pool_field,
+            FieldId::SwapIn => &self.swap_in,
+            FieldId::SwapOut => &self.swap_out,
+            FieldId::SwapAmount => &self.swap_amount,
+        }
     }
 
-    fn render_pool_field(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tf = &self.pool_field;
+    fn field_mut(&mut self, id: FieldId) -> &mut TextField {
+        match id {
+            FieldId::Pool => &mut self.pool_field,
+            FieldId::SwapIn => &mut self.swap_in,
+            FieldId::SwapOut => &mut self.swap_out,
+            FieldId::SwapAmount => &mut self.swap_amount,
+        }
+    }
+
+    fn on_field_submit(&mut self, id: FieldId, cx: &mut Context<Self>) {
+        match id {
+            FieldId::Pool => self.submit_pool(cx),
+            FieldId::SwapIn | FieldId::SwapOut | FieldId::SwapAmount => self.submit_quote(cx),
+        }
+    }
+
+    /// A bordered, editable single-line input box for `id`.
+    fn render_input(
+        &self,
+        id: FieldId,
+        elem_id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tf = self.field(id);
         let focused = tf.focus.is_focused(window);
         let display = if tf.content.is_empty() {
             if focused {
@@ -522,57 +570,115 @@ impl Dashboard {
         } else {
             format!("{}{}", tf.content, if focused { "│" } else { "" })
         };
-        let text_color = if tf.content.is_empty() && !focused { MUTED } else { TEXT };
+        let color = if tf.content.is_empty() && !focused { MUTED } else { TEXT };
         let focus = tf.focus.clone();
 
         div()
+            .id(elem_id)
+            .track_focus(&tf.focus)
+            .flex_1()
+            .px_2()
+            .py_1()
+            .bg(rgb(BG))
+            .border_1()
+            .border_color(rgb(if focused { ACCENT } else { BORDER }))
+            .rounded_md()
+            .text_sm()
+            .text_color(rgb(color))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |_this, _ev, window, _cx| window.focus(&focus)),
+            )
+            .on_key_down(cx.listener(move |this, ev, _window, cx| {
+                if this.field_mut(id).on_key(ev) {
+                    this.on_field_submit(id, cx);
+                }
+                cx.notify();
+            }))
+            .child(display)
+    }
+
+    fn render_pools(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let field_row = div()
             .flex()
             .flex_row()
             .items_center()
             .gap_2()
             .w_full()
-            .child(div().text_color(rgb(MUTED)).text_sm().child("Pool"))
+            .child(div().w(px(60.0)).text_color(rgb(MUTED)).text_sm().child("Pool"))
+            .child(self.render_input(FieldId::Pool, "pool-field", window, cx))
+            .child(action_button("pool-lookup", "Look up", cx.listener(|this, _ev, _w, cx| {
+                this.submit_pool(cx)
+            })));
+
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(field_row)
+            .child(self.render_load(&self.pool, "Enter a pool address above.", Self::render_pool_detail))
+    }
+
+    fn render_swap(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let form = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap_2()
+            .child(swap_row("From", self.render_input(FieldId::SwapIn, "swap-in", window, cx)))
+            .child(swap_row("To", self.render_input(FieldId::SwapOut, "swap-out", window, cx)))
+            .child(swap_row(
+                "Amount",
+                self.render_input(FieldId::SwapAmount, "swap-amount", window, cx),
+            ))
             .child(
-                div()
-                    .id("pool-field")
-                    .track_focus(&tf.focus)
-                    .flex_1()
-                    .px_2()
-                    .py_1()
-                    .bg(rgb(BG))
-                    .border_1()
-                    .border_color(rgb(if focused { ACCENT } else { BORDER }))
-                    .rounded_md()
-                    .text_sm()
-                    .text_color(rgb(text_color))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |_this, _ev, window, _cx| window.focus(&focus)),
-                    )
-                    .on_key_down(cx.listener(|this, ev, _window, cx| {
-                        if this.pool_field.on_key(ev) {
-                            this.submit_pool(cx);
-                        }
-                        cx.notify();
-                    }))
-                    .child(display),
-            )
-            .child(
-                div()
-                    .id("pool-lookup")
-                    .px_3()
-                    .py_1()
-                    .bg(rgb(BG))
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_sm()
-                    .hover(|s| s.border_color(rgb(ACCENT)))
-                    .active(|s| s.opacity(0.7))
-                    .child("Look up")
-                    .on_click(cx.listener(|this, _ev, _window, cx| this.submit_pool(cx))),
-            )
+                div().flex().flex_row().justify_end().w_full().child(action_button(
+                    "swap-quote",
+                    "Get quote",
+                    cx.listener(|this, _ev, _w, cx| this.submit_quote(cx)),
+                )),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(form)
+            .child(div().text_color(rgb(MUTED)).text_xs().child(
+                "Read-only Jupiter quote at 50 bps slippage. Amount is in atomic units.",
+            ))
+            .child(self.render_load(&self.quote, "Fill the form and get a quote.", render_quote))
+    }
+
+    fn submit_quote(&mut self, cx: &mut Context<Self>) {
+        let input = self.swap_in.content.trim().to_string();
+        let output = self.swap_out.content.trim().to_string();
+        let amount_s = self.swap_amount.content.trim().to_string();
+        if input.is_empty() || output.is_empty() || amount_s.is_empty() {
+            self.quote = Load::Error("fill in From, To, and Amount".to_string());
+            cx.notify();
+            return;
+        }
+        let amount: u64 = match amount_s.parse() {
+            Ok(a) => a,
+            Err(_) => {
+                self.quote = Load::Error("amount must be an integer in atomic units".to_string());
+                cx.notify();
+                return;
+            }
+        };
+        self.quote = Load::Loading;
+        self.load_into(
+            cx,
+            async move { defiboard_swap::fetch_quote(&input, &output, amount, 50).await },
+            |this, s| this.quote = s,
+        );
     }
 
     fn render_pool_detail(d: &PoolDetail) -> gpui::AnyElement {
@@ -619,17 +725,7 @@ impl Dashboard {
             .flex()
             .flex_col()
             .w_full()
-            .children(rows.into_iter().map(|(k, v)| {
-                div()
-                    .flex()
-                    .flex_row()
-                    .w_full()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(rgb(BORDER))
-                    .child(div().w(px(160.0)).text_color(rgb(MUTED)).text_sm().child(k))
-                    .child(div().flex_1().text_sm().child(v))
-            }))
+            .children(rows.into_iter().map(kv_row))
             .into_any_element()
     }
 }
@@ -731,6 +827,105 @@ fn cell_r_muted(width: f32, text: impl Into<SharedString>) -> gpui::Div {
 
 fn cell_grow(text: impl Into<SharedString>) -> gpui::Div {
     div().flex_1().px_1().text_right().child(text.into())
+}
+
+/// A `label : value` row with a bottom divider.
+fn kv_row((k, v): (&'static str, String)) -> gpui::Div {
+    div()
+        .flex()
+        .flex_row()
+        .w_full()
+        .py_1()
+        .border_b_1()
+        .border_color(rgb(BORDER))
+        .child(div().w(px(160.0)).text_color(rgb(MUTED)).text_sm().child(k))
+        .child(div().flex_1().text_sm().child(v))
+}
+
+/// A label + input pair on one row (used by the swap form).
+fn swap_row(label: &'static str, input: impl IntoElement) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .w_full()
+        .child(div().w(px(60.0)).text_color(rgb(MUTED)).text_sm().child(label))
+        .child(input)
+}
+
+fn action_button(
+    id: &'static str,
+    label: &'static str,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .px_3()
+        .py_1()
+        .bg(rgb(BG))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .rounded_md()
+        .cursor_pointer()
+        .text_sm()
+        .hover(|s| s.border_color(rgb(ACCENT)))
+        .active(|s| s.opacity(0.7))
+        .child(label)
+        .on_click(on_click)
+}
+
+fn render_quote(q: &Quote) -> gpui::AnyElement {
+    let mut rows: Vec<(&'static str, String)> = vec![
+        ("Mode", q.swap_mode.clone()),
+        ("In", format!("{} ({})", q.in_amount, data::short_addr(&q.input_mint))),
+        ("Out", format!("{} ({})", q.out_amount, data::short_addr(&q.output_mint))),
+        (
+            "Worst-case out",
+            format!("{}  ({} bps)", q.other_amount_threshold, q.slippage_bps),
+        ),
+        ("Price impact", format!("{}%", q.price_impact_pct)),
+    ];
+    if let Some(usd) = &q.swap_usd_value {
+        let short: String = usd.chars().take(12).collect();
+        rows.push(("USD value", format!("~${short}")));
+    }
+    rows.push(("Route", format!("{} hop(s)", q.route_plan.len())));
+
+    let steps = q.route_plan.iter().enumerate().map(|(i, step)| {
+        let label = step.swap_info.label.clone().unwrap_or_else(|| "?".to_string());
+        let pct = step.percent.map(|p| format!("{p}%")).unwrap_or_default();
+        div()
+            .flex()
+            .flex_row()
+            .w_full()
+            .py_1()
+            .text_sm()
+            .child(div().w(px(28.0)).text_color(rgb(MUTED)).child(format!("{}.", i + 1)))
+            .child(div().w(px(140.0)).child(label))
+            .child(div().flex_1().text_color(rgb(MUTED)).child(format!(
+                "{} → {}  {}",
+                data::short_addr(&step.swap_info.input_mint),
+                data::short_addr(&step.swap_info.output_mint),
+                pct
+            )))
+    });
+
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .gap_3()
+        .child(div().flex().flex_col().w_full().children(rows.into_iter().map(kv_row)))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .child(div().text_color(rgb(MUTED)).text_xs().pb_1().child("ROUTE"))
+                .children(steps),
+        )
+        .into_any_element()
 }
 
 fn age(block_time: Option<i64>) -> String {

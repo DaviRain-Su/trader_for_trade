@@ -12,6 +12,7 @@ path = "src/main.rs"
 defiboard-core.workspace = true
 defiboard-prices.workspace = true
 defiboard-protocols.workspace = true
+defiboard-swap.workspace = true
 
 # `runtime_shaders` compiles Metal shaders at runtime instead of at build time,
 # so we don't need the (multi-GB) Metal Toolchain installed just to build.

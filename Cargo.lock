@@ -2142,6 +2142,7 @@ dependencies = [
  "defiboard-core",
  "defiboard-prices",
  "defiboard-protocols",
+ "defiboard-swap",
  "futures",
  "gpui",
  "solana-rpc-client",
