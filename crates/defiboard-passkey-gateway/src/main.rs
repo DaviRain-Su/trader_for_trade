@@ -135,8 +135,9 @@ async fn cmd_login(
             Arc::new(providers::privy::PrivyProvider::new(id))
         }
         ProviderId::Turnkey => {
-            let org = turnkey_org_id
-                .ok_or_else(|| anyhow::anyhow!("--turnkey-org-id or TURNKEY_ORGANIZATION_ID required"))?;
+            let org = turnkey_org_id.ok_or_else(|| {
+                anyhow::anyhow!("--turnkey-org-id or TURNKEY_ORGANIZATION_ID required")
+            })?;
             let apc = turnkey_auth_proxy_config_id.ok_or_else(|| {
                 anyhow::anyhow!(
                     "--turnkey-auth-proxy-config-id or TURNKEY_AUTH_PROXY_CONFIG_ID required \
@@ -184,7 +185,9 @@ async fn cmd_login(
     let mut req_with_urls = auth.request.clone();
     req_with_urls.base_url = base_url;
     req_with_urls.callback_url = callback_url.clone();
-    let auth_url = provider.auth_url(&req_with_urls).context("build auth_url")?;
+    let auth_url = provider
+        .auth_url(&req_with_urls)
+        .context("build auth_url")?;
 
     if no_browser {
         println!("auth URL (open manually):\n  {auth_url}");
@@ -203,7 +206,10 @@ async fn cmd_login(
     SessionStore::save(&result.session).context("save to keyring")?;
 
     println!("Logged in: {} as {}", result.session.solana_pubkey, label);
-    println!("Session stored in keyring under \"defiboard:{}:{}\".", provider_id, label);
+    println!(
+        "Session stored in keyring under \"defiboard:{}:{}\".",
+        provider_id, label
+    );
     Ok(())
 }
 

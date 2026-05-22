@@ -5,7 +5,9 @@ use clap::{Parser, Subcommand};
 use defiboard_core::{config::Config, model::parse_pubkey, rpc::DefiboardRpc};
 use defiboard_prices::PriceSource;
 use defiboard_protocols::raydium::{amm, clmm};
-use defiboard_swap::{fetch_quote, fetch_swap_tx, send_and_confirm, sign_versioned_transaction, SendStatus};
+use defiboard_swap::{
+    fetch_quote, fetch_swap_tx, send_and_confirm, sign_versioned_transaction, SendStatus,
+};
 use defiboard_wallet::Wallet;
 use std::path::PathBuf;
 use tracing::info;
@@ -164,8 +166,7 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
     let json = cli.json;
-    let cfg = Config::load_or_default(cli.config.as_deref())
-        .context("loading config")?;
+    let cfg = Config::load_or_default(cli.config.as_deref()).context("loading config")?;
 
     match cli.cmd {
         Cmd::Balance { address } => cmd_balance(cfg, &address, json).await,
@@ -190,18 +191,18 @@ async fn main() -> Result<()> {
             session_label,
             execute,
         } => {
-            cmd_swap(
+            cmd_swap(SwapCmd {
                 cfg,
-                &input_mint,
-                &output_mint,
+                input_mint: &input_mint,
+                output_mint: &output_mint,
                 amount,
                 slippage_bps,
                 backend,
-                keypair.as_deref(),
+                keypair: keypair.as_deref(),
                 session_provider,
-                &session_label,
+                session_label: &session_label,
                 execute,
-            )
+            })
             .await
         }
         Cmd::WalletHelp => {
@@ -446,6 +447,19 @@ struct ClmmPositionJson {
     fees_owed_1: u64,
 }
 
+struct SwapCmd<'a> {
+    cfg: Config,
+    input_mint: &'a str,
+    output_mint: &'a str,
+    amount: u64,
+    slippage_bps: u32,
+    backend: Backend,
+    keypair: Option<&'a std::path::Path>,
+    session_provider: SessionProvider,
+    session_label: &'a str,
+    execute: bool,
+}
+
 async fn cmd_clmm_positions(cfg: Config, address: &str, json: bool) -> Result<()> {
     let owner = parse_pubkey(address)?;
     info!(rpc = %cfg.rpc.http_url, "connecting");
@@ -458,11 +472,11 @@ async fn cmd_clmm_positions(cfg: Config, address: &str, json: bool) -> Result<()
     let mut mints = Vec::new();
     let mut pool_states = std::collections::HashMap::new();
     for p in &positions {
-        if !pool_states.contains_key(&p.pool_id) {
+        if let std::collections::hash_map::Entry::Vacant(slot) = pool_states.entry(p.pool_id) {
             if let Ok(s) = clmm::fetch_pool(&rpc, &p.pool_id).await {
                 mints.push(s.token_mint_0.to_string());
                 mints.push(s.token_mint_1.to_string());
-                pool_states.insert(p.pool_id, s);
+                slot.insert(s);
             }
         }
     }
@@ -474,8 +488,14 @@ async fn cmd_clmm_positions(cfg: Config, address: &str, json: bool) -> Result<()
         let Some(pool) = pool_states.get(&p.pool_id) else {
             continue;
         };
-        let p0 = usd.get(&pool.token_mint_0.to_string()).copied().unwrap_or(0.0);
-        let p1 = usd.get(&pool.token_mint_1.to_string()).copied().unwrap_or(0.0);
+        let p0 = usd
+            .get(&pool.token_mint_0.to_string())
+            .copied()
+            .unwrap_or(0.0);
+        let p1 = usd
+            .get(&pool.token_mint_1.to_string())
+            .copied()
+            .unwrap_or(0.0);
         let a0_ui = p.amount_0_raw as f64 / 10f64.powi(pool.decimals_0 as i32);
         let a1_ui = p.amount_1_raw as f64 / 10f64.powi(pool.decimals_1 as i32);
         let v0 = a0_ui * p0;
@@ -577,7 +597,9 @@ fn cmd_session(sub: SessionCmd) -> Result<()> {
             match SessionStore::load_optional(id, &label)? {
                 None => {
                     println!("No session for {id}:{label}");
-                    println!("(Run `defiboard-passkey-gateway login --provider {id}` to create one.)");
+                    println!(
+                        "(Run `defiboard-passkey-gateway login --provider {id}` to create one.)"
+                    );
                 }
                 Some(s) => {
                     let now = std::time::SystemTime::now()
@@ -609,7 +631,6 @@ fn cmd_session(sub: SessionCmd) -> Result<()> {
 
 fn print_wallet_help() {
     println!(
-        "{}",
         r#"defiboard signing backends
 ==========================
 
@@ -678,7 +699,10 @@ fn print_quote(q: &defiboard_swap::Quote) {
     println!("Quote ({})", q.swap_mode);
     println!("  in:  {} ({})", q.in_amount, short(&q.input_mint));
     println!("  out: {} ({})", q.out_amount, short(&q.output_mint));
-    println!("  worst-case out: {}  (slippage {} bps)", q.other_amount_threshold, q.slippage_bps);
+    println!(
+        "  worst-case out: {}  (slippage {} bps)",
+        q.other_amount_threshold, q.slippage_bps
+    );
     println!("  price impact: {}%", q.price_impact_pct);
     if let Some(usd) = q.swap_usd_value.as_ref() {
         let usd_short: String = usd.chars().take(12).collect();
@@ -700,18 +724,19 @@ fn print_quote(q: &defiboard_swap::Quote) {
     }
 }
 
-async fn cmd_swap(
-    cfg: Config,
-    input_mint: &str,
-    output_mint: &str,
-    amount: u64,
-    slippage_bps: u32,
-    backend: Backend,
-    keypair: Option<&std::path::Path>,
-    session_provider: SessionProvider,
-    session_label: &str,
-    execute: bool,
-) -> Result<()> {
+async fn cmd_swap(cmd: SwapCmd<'_>) -> Result<()> {
+    let SwapCmd {
+        cfg,
+        input_mint,
+        output_mint,
+        amount,
+        slippage_bps,
+        backend,
+        keypair,
+        session_provider,
+        session_label,
+        execute,
+    } = cmd;
     let wallet = load_wallet(&cfg, backend, keypair, session_provider, session_label)?;
     let signer = match &wallet {
         Wallet::Signing(s) => s.clone(),
@@ -726,7 +751,9 @@ async fn cmd_swap(
     print_quote(&quote);
     println!();
 
-    let swap = fetch_swap_tx(&quote, &user).await.context("build swap tx")?;
+    let swap = fetch_swap_tx(&quote, &user)
+        .await
+        .context("build swap tx")?;
     if let Some(err) = &swap.simulation_error {
         println!("simulation_error: {err}");
     }
@@ -821,8 +848,14 @@ async fn cmd_pool(cfg: Config, address: &str, json: bool) -> Result<()> {
     }
 
     println!("Raydium AMM pool: {}", snap.pool);
-    println!("  coin mint: {}  ({} decimals)", snap.coin_mint, snap.coin_decimals);
-    println!("  pc   mint: {}  ({} decimals)", snap.pc_mint, snap.pc_decimals);
+    println!(
+        "  coin mint: {}  ({} decimals)",
+        snap.coin_mint, snap.coin_decimals
+    );
+    println!(
+        "  pc   mint: {}  ({} decimals)",
+        snap.pc_mint, snap.pc_decimals
+    );
     println!("  lp   mint: {}", snap.lp_mint);
     println!();
     println!(

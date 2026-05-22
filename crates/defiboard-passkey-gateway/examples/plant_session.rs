@@ -1,5 +1,5 @@
-use defiboard_passkey_gateway::{Session, SessionStore};
 use defiboard_passkey_gateway::provider::ProviderId;
+use defiboard_passkey_gateway::{Session, SessionStore};
 use serde_json::json;
 
 fn main() {

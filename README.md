@@ -28,7 +28,9 @@ Dependency flow: `core → protocols/prices/swap/wallet → data → cli/tui/gpu
 
 ## Build
 
-Requires a recent stable Rust (edition 2024 — Rust 1.85+).
+Requires a recent stable Rust. The workspace itself is edition 2021, but the
+dependency set tracks current stable Rust closely, so using the latest stable
+toolchain is recommended.
 
 ```sh
 cargo build --workspace

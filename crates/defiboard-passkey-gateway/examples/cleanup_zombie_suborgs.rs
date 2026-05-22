@@ -39,7 +39,7 @@ use std::collections::HashMap;
 use std::env;
 use std::io::{self, BufRead, Write};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
 const API_BASE: &str = "https://api.turnkey.com";
@@ -69,10 +69,14 @@ enum DeleteOutcome {
     Fail,
 }
 
+type DeleteResult = (DeleteOutcome, Option<String>);
+type DeleteResults = HashMap<String, DeleteResult>;
+type SharedDeleteResults = Arc<Mutex<DeleteResults>>;
+
 #[derive(Clone)]
 struct AppState {
     cfg: ZombieJsonResponse,
-    results: Arc<Mutex<HashMap<String, (DeleteOutcome, Option<String>)>>>,
+    results: SharedDeleteResults,
 }
 
 #[derive(Debug, Deserialize)]
@@ -85,11 +89,10 @@ struct CallbackBody {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let api_pub = env::var("TURNKEY_API_PUBLIC_KEY")
-        .context("TURNKEY_API_PUBLIC_KEY env var required")?;
+    let api_pub =
+        env::var("TURNKEY_API_PUBLIC_KEY").context("TURNKEY_API_PUBLIC_KEY env var required")?;
     let api_priv = read_priv_key()?;
-    let parent_org =
-        env::var("PARENT_ORG_ID").unwrap_or_else(|_| DEFAULT_PARENT_ORG.to_string());
+    let parent_org = env::var("PARENT_ORG_ID").unwrap_or_else(|_| DEFAULT_PARENT_ORG.to_string());
     let auth_proxy =
         env::var("AUTH_PROXY_CONFIG_ID").unwrap_or_else(|_| DEFAULT_AUTH_PROXY.to_string());
 
@@ -157,9 +160,7 @@ async fn main() -> Result<()> {
                 });
             }
             Err(e) => {
-                eprintln!(
-                    "  {org}  WARN: can't fetch credentialId ({e}). Skipping."
-                );
+                eprintln!("  {org}  WARN: can't fetch credentialId ({e}). Skipping.");
             }
         }
     }
@@ -191,18 +192,19 @@ async fn main() -> Result<()> {
         auth_proxy_config_id: auth_proxy.clone(),
         zombies: zombie_infos.clone(),
     };
-    let results: Arc<Mutex<HashMap<String, (DeleteOutcome, Option<String>)>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let results: SharedDeleteResults = Arc::new(Mutex::new(HashMap::new()));
     for z in &zombie_infos {
         results
             .lock()
             .await
             .insert(z.org_id.clone(), (DeleteOutcome::Pending, None));
     }
-    let app_state = AppState { cfg, results: results.clone() };
+    let app_state = AppState {
+        cfg,
+        results: results.clone(),
+    };
 
-    let listener =
-        tokio::net::TcpListener::bind(format!("127.0.0.1:{BIND_PORT}")).await?;
+    let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{BIND_PORT}")).await?;
     let addr = listener.local_addr()?;
     eprintln!("Server listening on http://{addr}");
     let app = Router::new()
@@ -243,9 +245,7 @@ async fn main() -> Result<()> {
         drop(map);
         let summary = (ok, fail);
         if summary != last_summary {
-            eprintln!(
-                "Progress: ok={ok}/{target_count}  fail={fail}  pending={pending}"
-            );
+            eprintln!("Progress: ok={ok}/{target_count}  fail={fail}  pending={pending}");
             last_summary = summary;
         }
         if pending == 0 {
@@ -286,14 +286,15 @@ async fn main() -> Result<()> {
         }
     }
     if !pending_orgs.is_empty() {
-        eprintln!("Still pending (you didn't finish in browser): {}", pending_orgs.len());
+        eprintln!(
+            "Still pending (you didn't finish in browser): {}",
+            pending_orgs.len()
+        );
         for o in &pending_orgs {
             eprintln!("  {o}");
         }
     }
-    eprintln!(
-        "\nReminder: revoke this API key in Turnkey dashboard now that cleanup is done."
-    );
+    eprintln!("\nReminder: revoke this API key in Turnkey dashboard now that cleanup is done.");
 
     server_task.abort();
     Ok(())
@@ -311,10 +312,7 @@ async fn serve_zombies(State(s): State<AppState>) -> impl IntoResponse {
     Json(s.cfg.clone())
 }
 
-async fn callback(
-    State(s): State<AppState>,
-    Json(body): Json<CallbackBody>,
-) -> impl IntoResponse {
+async fn callback(State(s): State<AppState>, Json(body): Json<CallbackBody>) -> impl IntoResponse {
     let outcome = if body.success {
         DeleteOutcome::Ok
     } else {
@@ -342,7 +340,10 @@ fn read_priv_key() -> Result<String> {
         .unwrap_or(&clean)
         .to_string();
     // Turnkey's API key export uses the format `<hex>:<curve>`; keep only the hex prefix.
-    let clean: String = clean.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+    let clean: String = clean
+        .chars()
+        .take_while(|c| c.is_ascii_hexdigit())
+        .collect();
     if clean.len() != 64 {
         return Err(anyhow!(
             "private key must be 64 hex chars; got {}",
@@ -350,13 +351,6 @@ fn read_priv_key() -> Result<String> {
         ));
     }
     Ok(clean)
-}
-
-fn now_ms() -> String {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis().to_string())
-        .unwrap_or_else(|_| "0".to_string())
 }
 
 fn make_stamp(api_pub_hex: &str, api_priv_hex: &str, body: &str) -> Result<String> {

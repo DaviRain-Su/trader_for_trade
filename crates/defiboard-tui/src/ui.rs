@@ -36,10 +36,7 @@ fn render_tabs(f: &mut Frame, app: &App, area: Rect) {
         .enumerate()
         .map(|(i, t)| {
             Line::from(vec![
-                Span::styled(
-                    format!(" {} ", i + 1),
-                    Style::default().fg(Color::DarkGray),
-                ),
+                Span::styled(format!(" {} ", i + 1), Style::default().fg(Color::DarkGray)),
                 Span::raw(t.title()),
             ])
         })
@@ -140,7 +137,9 @@ fn render_portfolio_table(f: &mut Frame, rows: &[PortfolioRow], cursor: usize, a
         .map(|(i, r)| {
             let marker = if i == cursor { "▸" } else { " " };
             let style = if i == cursor {
-                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
             };
@@ -200,7 +199,10 @@ fn render_pools(f: &mut Frame, app: &App, area: Rect) {
             f.render_widget(p, split[1]);
         }
         LoadState::Loading => {
-            f.render_widget(Paragraph::new("fetching…").style(Style::default().fg(Color::Yellow)), split[1]);
+            f.render_widget(
+                Paragraph::new("fetching…").style(Style::default().fg(Color::Yellow)),
+                split[1],
+            );
         }
         LoadState::Error(e) => {
             f.render_widget(
@@ -217,7 +219,13 @@ fn render_pools(f: &mut Frame, app: &App, area: Rect) {
 fn render_pool_detail(f: &mut Frame, d: &PoolDetail, area: Rect) {
     let lines: Vec<Line> = match d {
         PoolDetail::Amm {
-            pool, coin_mint, pc_mint, coin_ui, pc_ui, price, tvl_usd,
+            pool,
+            coin_mint,
+            pc_mint,
+            coin_ui,
+            pc_ui,
+            price,
+            tvl_usd,
         } => vec![
             Line::from(format!("Raydium AMM v4: {pool}")),
             Line::from(""),
@@ -228,11 +236,19 @@ fn render_pool_detail(f: &mut Frame, d: &PoolDetail, area: Rect) {
             Line::from(format!("price (pc/coin): {price:.6}")),
             Line::from(Span::styled(
                 format!("TVL: ${tvl_usd:.2}"),
-                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
             )),
         ],
         PoolDetail::Clmm {
-            pool, token_0, token_1, liquidity, tick_current, tick_spacing, price_ui,
+            pool,
+            token_0,
+            token_1,
+            liquidity,
+            tick_current,
+            tick_spacing,
+            price_ui,
         } => vec![
             Line::from(format!("Raydium CLMM: {pool}")),
             Line::from(""),
@@ -243,7 +259,9 @@ fn render_pool_detail(f: &mut Frame, d: &PoolDetail, area: Rect) {
             Line::from(format!("tick_spacing: {tick_spacing}")),
             Line::from(Span::styled(
                 format!("price (t1/t0): {price_ui:.6}"),
-                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
             )),
         ],
     };
@@ -262,7 +280,10 @@ fn render_positions(f: &mut Frame, app: &App, area: Rect) {
             f.render_widget(Paragraph::new("Pass --wallet <ADDR>.").block(block), area);
         }
         LoadState::Loading => {
-            f.render_widget(loading(block, "scanning NFTs → derived position PDAs…"), area);
+            f.render_widget(
+                loading(block, "scanning NFTs → derived position PDAs…"),
+                area,
+            );
         }
         LoadState::Error(e) => {
             f.render_widget(error_box(block, e), area);
@@ -302,7 +323,11 @@ fn render_positions_table(f: &mut Frame, rows: &[PositionRow], cursor: usize, ar
     let header = Row::new(vec![
         "", "kind", "pool", "pair", "ticks", "range", "amounts", "value",
     ])
-    .style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD));
+    .style(
+        Style::default()
+            .fg(Color::DarkGray)
+            .add_modifier(Modifier::BOLD),
+    );
     let body: Vec<Row> = rows
         .iter()
         .enumerate()
@@ -319,10 +344,16 @@ fn render_positions_table(f: &mut Frame, rows: &[PositionRow], cursor: usize, ar
                         Style::default().fg(Color::Red)
                     },
                 ),
-                None => ("—".to_string(), "—".to_string(), Style::default().fg(Color::DarkGray)),
+                None => (
+                    "—".to_string(),
+                    "—".to_string(),
+                    Style::default().fg(Color::DarkGray),
+                ),
             };
             let row_style = if i == cursor {
-                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
             };
@@ -343,7 +374,7 @@ fn render_positions_table(f: &mut Frame, rows: &[PositionRow], cursor: usize, ar
         body,
         [
             Constraint::Length(2),
-            Constraint::Length(5),  // kind
+            Constraint::Length(5), // kind
             Constraint::Length(13),
             Constraint::Length(18),
             Constraint::Length(18),
@@ -408,7 +439,7 @@ fn render_activity_table(f: &mut Frame, rows: &[ActivityRow], area: Rect) {
             };
             let bt = r
                 .block_time
-                .map(|t| chrono_like(t))
+                .map(chrono_like)
                 .unwrap_or_else(|| "—".to_string());
             Row::new(vec![
                 Cell::from(status).style(style),

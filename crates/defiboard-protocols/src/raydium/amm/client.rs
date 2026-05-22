@@ -57,10 +57,7 @@ pub async fn fetch_pool_info(rpc: &DefiboardRpc, pool: &Pubkey) -> Result<AmmInf
 }
 
 /// Read the coin + pc vault SPL token balances using `getMultipleAccounts` (one RPC call).
-pub async fn fetch_pool_reserves(
-    rpc: &DefiboardRpc,
-    info: &AmmInfo,
-) -> Result<PoolReserves> {
+pub async fn fetch_pool_reserves(rpc: &DefiboardRpc, info: &AmmInfo) -> Result<PoolReserves> {
     use solana_sdk::program_pack::Pack;
     use spl_token::state::Account as TokenAccount;
 

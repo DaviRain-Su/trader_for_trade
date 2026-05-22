@@ -39,10 +39,7 @@ pub struct AmmPositionsView {
 }
 
 /// Scan the wallet for Raydium AMM v4 LP holdings and return one row per pool.
-pub async fn find_amm_positions(
-    rpc: &DefiboardRpc,
-    owner: &Pubkey,
-) -> Result<AmmPositionsView> {
+pub async fn find_amm_positions(rpc: &DefiboardRpc, owner: &Pubkey) -> Result<AmmPositionsView> {
     // 1. Pull the wallet's SPL token accounts (uses the existing core helper).
     let tokens = rpc.get_token_accounts(owner).await?;
     if tokens.is_empty() {
@@ -67,8 +64,10 @@ pub async fn find_amm_positions(
     }
 
     // 3. Index user balances by mint for fast lookup.
-    let balance_by_mint: std::collections::HashMap<String, f64> =
-        tokens.iter().map(|t| (t.mint.clone(), t.ui_amount)).collect();
+    let balance_by_mint: std::collections::HashMap<String, f64> = tokens
+        .iter()
+        .map(|t| (t.mint.clone(), t.ui_amount))
+        .collect();
 
     // 4. Build one position row per matched pool.
     let mut positions = Vec::with_capacity(pools.len());
@@ -100,12 +99,19 @@ fn build_position(
     p: &ApiPool,
     balance_by_mint: &std::collections::HashMap<String, f64>,
 ) -> Option<AmmPosition> {
-    let user_lp = balance_by_mint.get(&p.lp_mint.address).copied().unwrap_or(0.0);
+    let user_lp = balance_by_mint
+        .get(&p.lp_mint.address)
+        .copied()
+        .unwrap_or(0.0);
     if user_lp <= 0.0 {
         return None;
     }
     let lp_supply = p.lp_amount.unwrap_or(0.0);
-    let share = if lp_supply > 0.0 { user_lp / lp_supply } else { 0.0 };
+    let share = if lp_supply > 0.0 {
+        user_lp / lp_supply
+    } else {
+        0.0
+    };
 
     let mint_a_amount = p.mint_amount_a.unwrap_or(0.0);
     let mint_b_amount = p.mint_amount_b.unwrap_or(0.0);

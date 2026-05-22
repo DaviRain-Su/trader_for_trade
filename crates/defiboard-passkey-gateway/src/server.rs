@@ -77,19 +77,20 @@ pub async fn start(
         Some(p) => format!("127.0.0.1:{p}"),
         None => "127.0.0.1:0".to_string(),
     };
-    let listener = TcpListener::bind(&bind_addr).await.map_err(|e| {
-        if preferred_port.is_some() {
-            anyhow!(
-                "bind {bind_addr}: {e} — that port is in use. \
-                 Free it (e.g. `lsof -i :{}`), or pass --random-port \
-                 to use any port (but Turnkey will reject because its \
-                 allowed-origins must list exact URLs).",
-                preferred_port.unwrap()
-            )
-        } else {
-            anyhow!("bind {bind_addr}: {e}")
+    let listener = match TcpListener::bind(&bind_addr).await {
+        Ok(listener) => listener,
+        Err(e) => {
+            if let Some(port) = preferred_port {
+                return Err(anyhow::Error::new(e).context(format!(
+                    "bind {bind_addr} — that port is in use. \
+                     Free it (e.g. `lsof -i :{port}`), or pass --random-port \
+                     to use any port (but Turnkey will reject because its \
+                     allowed-origins must list exact URLs)."
+                )));
+            }
+            return Err(anyhow::Error::new(e).context(format!("bind {bind_addr}")));
         }
-    })?;
+    };
     let addr = listener
         .local_addr()
         .map_err(|e| anyhow!("local_addr: {e}"))?;
@@ -128,11 +129,11 @@ async fn callback(
     }
 
     // Hand off to the provider.
-    let res = ctx.provider.handle_callback(&ctx.auth.request, &params).await;
-    let delivered = ctx
-        .auth
-        .deliver(res.map(|r| r))
+    let res = ctx
+        .provider
+        .handle_callback(&ctx.auth.request, &params)
         .await;
+    let delivered = ctx.auth.deliver(res).await;
     if !delivered {
         return (
             StatusCode::OK,
@@ -204,8 +205,5 @@ async fn turnkey_callback(
             Json(serde_json::json!({"status":"already_received"})),
         );
     }
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({"status":"ok"})),
-    )
+    (StatusCode::OK, Json(serde_json::json!({"status":"ok"})))
 }

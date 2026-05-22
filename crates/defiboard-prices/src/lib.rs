@@ -99,7 +99,9 @@ impl PriceSource {
             };
             for (mint, entry) in entries {
                 let Some(entry) = entry else { continue };
-                let Some(price) = entry.usd_price else { continue };
+                let Some(price) = entry.usd_price else {
+                    continue;
+                };
                 out.insert(mint.clone(), price);
                 cache.insert(
                     mint,

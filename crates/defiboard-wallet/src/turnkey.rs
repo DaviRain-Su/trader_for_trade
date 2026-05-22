@@ -138,7 +138,9 @@ pub fn resolve_inline_or_file(
     if let Some(p) = file_path {
         return read_secret_file(p);
     }
-    Err(anyhow!("{label}: neither inline value nor file path provided"))
+    Err(anyhow!(
+        "{label}: neither inline value nor file path provided"
+    ))
 }
 
 /// Build a `Wallet` backed by a Turnkey-managed Solana key.

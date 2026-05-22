@@ -29,14 +29,11 @@ jobs:
       - name: Test
         run: cargo test --workspace --exclude defiboard-gpui --locked
 
-      # Informational only — the existing tree isn't rustfmt-clean and carries
-      # known clippy lints, so these report without gating.
+      # Gate on formatting, build, tests, and clippy for the non-GUI workspace.
       - name: Rustfmt
         run: cargo fmt --all --check
-        continue-on-error: true
       - name: Clippy
         run: cargo clippy --workspace --exclude defiboard-gpui --all-targets
-        continue-on-error: true
 
   gui:
     name: build GUI (macOS)

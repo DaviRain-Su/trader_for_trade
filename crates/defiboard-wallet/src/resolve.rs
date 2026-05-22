@@ -23,7 +23,9 @@ pub fn memory_wallet(cfg: &Config, override_path: Option<&Path>) -> Result<Walle
 /// Turnkey backend: `DEFIBOARD_TURNKEY_*` env vars win, else the
 /// `[wallet.turnkey]` config block. Env always overrides config.
 pub fn turnkey_wallet(cfg: &Config) -> Result<Wallet> {
-    if let Some(creds) = turnkey::TurnkeyCreds::from_env().context("read DEFIBOARD_TURNKEY_* env")? {
+    if let Some(creds) =
+        turnkey::TurnkeyCreds::from_env().context("read DEFIBOARD_TURNKEY_* env")?
+    {
         return turnkey::make_wallet(creds);
     }
 

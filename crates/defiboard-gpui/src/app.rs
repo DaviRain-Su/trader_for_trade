@@ -414,7 +414,13 @@ impl Dashboard {
             Tab::Pools => self.render_pools(window, cx).into_any_element(),
             Tab::Swap => self.render_swap(window, cx).into_any_element(),
         };
-        div().flex().flex_col().flex_1().min_h_0().p_4().child(content)
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .p_4()
+            .child(content)
     }
 
     /// Map a `Load<T>` to an element, delegating the `Ready` case to `ready`.
@@ -529,20 +535,20 @@ impl Dashboard {
         ]);
 
         let rows = view.rows.iter().enumerate().map(|(i, r)| {
-            let (status, color) = if r.err {
-                ("fail", RED)
-            } else {
-                ("ok", GREEN)
-            };
+            let (status, color) = if r.err { ("fail", RED) } else { ("ok", GREEN) };
             table_row(i)
+                .child(div().w(px(200.0)).px_1().child(copyable(
+                    r.signature.clone(),
+                    data::short_addr(&r.signature),
+                )))
+                .child(cell_l(120.0, r.slot.to_string()))
                 .child(
                     div()
-                        .w(px(200.0))
+                        .flex_1()
                         .px_1()
-                        .child(copyable(r.signature.clone(), data::short_addr(&r.signature))),
+                        .text_color(rgb(MUTED))
+                        .child(age(r.block_time)),
                 )
-                .child(cell_l(120.0, r.slot.to_string()))
-                .child(div().flex_1().px_1().text_color(rgb(MUTED)).child(age(r.block_time)))
                 .child(
                     div()
                         .w(px(100.0))
@@ -579,10 +585,9 @@ impl Dashboard {
     fn on_field_submit(&mut self, id: FieldId, cx: &mut Context<Self>) {
         match id {
             FieldId::Pool => self.submit_pool(cx),
-            FieldId::SwapIn
-            | FieldId::SwapOut
-            | FieldId::SwapAmount
-            | FieldId::SwapSlippage => self.submit_quote(cx),
+            FieldId::SwapIn | FieldId::SwapOut | FieldId::SwapAmount | FieldId::SwapSlippage => {
+                self.submit_quote(cx)
+            }
         }
     }
 
@@ -605,7 +610,11 @@ impl Dashboard {
         } else {
             format!("{}{}", tf.content, if focused { "│" } else { "" })
         };
-        let color = if tf.content.is_empty() && !focused { MUTED } else { TEXT };
+        let color = if tf.content.is_empty() && !focused {
+            MUTED
+        } else {
+            TEXT
+        };
         let focus = tf.focus.clone();
 
         div()
@@ -640,11 +649,19 @@ impl Dashboard {
             .items_center()
             .gap_2()
             .w_full()
-            .child(div().w(px(60.0)).text_color(rgb(MUTED)).text_sm().child("Pool"))
+            .child(
+                div()
+                    .w(px(60.0))
+                    .text_color(rgb(MUTED))
+                    .text_sm()
+                    .child("Pool"),
+            )
             .child(self.render_input(FieldId::Pool, "pool-field", window, cx))
-            .child(action_button("pool-lookup", "Look up", cx.listener(|this, _ev, _w, cx| {
-                this.submit_pool(cx)
-            })));
+            .child(action_button(
+                "pool-lookup",
+                "Look up",
+                cx.listener(|this, _ev, _w, cx| this.submit_pool(cx)),
+            ));
 
         div()
             .flex()
@@ -654,7 +671,11 @@ impl Dashboard {
             .min_h_0()
             .gap_3()
             .child(field_row)
-            .child(self.render_load(&self.pool, "Enter a pool address above.", Self::render_pool_detail))
+            .child(self.render_load(
+                &self.pool,
+                "Enter a pool address above.",
+                Self::render_pool_detail,
+            ))
     }
 
     fn render_swap(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -663,8 +684,14 @@ impl Dashboard {
             .flex_col()
             .w_full()
             .gap_2()
-            .child(swap_row("From", self.render_input(FieldId::SwapIn, "swap-in", window, cx)))
-            .child(swap_row("To", self.render_input(FieldId::SwapOut, "swap-out", window, cx)))
+            .child(swap_row(
+                "From",
+                self.render_input(FieldId::SwapIn, "swap-in", window, cx),
+            ))
+            .child(swap_row(
+                "To",
+                self.render_input(FieldId::SwapOut, "swap-out", window, cx),
+            ))
             .child(swap_row(
                 "Amount",
                 self.render_input(FieldId::SwapAmount, "swap-amount", window, cx),
@@ -674,11 +701,16 @@ impl Dashboard {
                 self.render_input(FieldId::SwapSlippage, "swap-slippage", window, cx),
             ))
             .child(
-                div().flex().flex_row().justify_end().w_full().child(action_button(
-                    "swap-quote",
-                    "Get quote",
-                    cx.listener(|this, _ev, _w, cx| this.submit_quote(cx)),
-                )),
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .w_full()
+                    .child(action_button(
+                        "swap-quote",
+                        "Get quote",
+                        cx.listener(|this, _ev, _w, cx| this.submit_quote(cx)),
+                    )),
             );
 
         div()
@@ -689,9 +721,11 @@ impl Dashboard {
             .min_h_0()
             .gap_3()
             .child(form)
-            .child(div().text_color(rgb(MUTED)).text_xs().child(
-                "Jupiter quote. Amount is in atomic units; slippage in bps (50 = 0.5%).",
-            ))
+            .child(
+                div().text_color(rgb(MUTED)).text_xs().child(
+                    "Jupiter quote. Amount is in atomic units; slippage in bps (50 = 0.5%).",
+                ),
+            )
             .child(self.render_load(&self.quote, "Fill the form and get a quote.", render_quote))
             .child(self.render_swap_exec(cx))
     }
@@ -764,7 +798,12 @@ impl Dashboard {
                     .items_center()
                     .justify_between()
                     .w_full()
-                    .child(div().text_color(rgb(MUTED)).text_xs().child(format!("signer {signer}")))
+                    .child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .text_xs()
+                            .child(format!("signer {signer}")),
+                    )
                     .child(button),
             )
             .child(status)
@@ -962,7 +1001,11 @@ fn table_header<const N: usize>(cols: [(&'static str, f32, bool); N]) -> gpui::S
         .border_color(rgb(BORDER));
     for (label, width, right) in cols {
         let mut c = div().px_1();
-        c = if width == 0.0 { c.flex_1() } else { c.w(px(width)) };
+        c = if width == 0.0 {
+            c.flex_1()
+        } else {
+            c.w(px(width))
+        };
         if right {
             c = c.text_right();
         }
@@ -1064,7 +1107,13 @@ fn swap_row(label: &'static str, input: impl IntoElement) -> impl IntoElement {
         .items_center()
         .gap_2()
         .w_full()
-        .child(div().w(px(60.0)).text_color(rgb(MUTED)).text_sm().child(label))
+        .child(
+            div()
+                .w(px(60.0))
+                .text_color(rgb(MUTED))
+                .text_sm()
+                .child(label),
+        )
         .child(input)
 }
 
@@ -1092,8 +1141,14 @@ fn action_button(
 fn render_quote(q: &Quote) -> gpui::AnyElement {
     let mut rows: Vec<(&'static str, String)> = vec![
         ("Mode", q.swap_mode.clone()),
-        ("In", format!("{} ({})", q.in_amount, data::short_addr(&q.input_mint))),
-        ("Out", format!("{} ({})", q.out_amount, data::short_addr(&q.output_mint))),
+        (
+            "In",
+            format!("{} ({})", q.in_amount, data::short_addr(&q.input_mint)),
+        ),
+        (
+            "Out",
+            format!("{} ({})", q.out_amount, data::short_addr(&q.output_mint)),
+        ),
         (
             "Worst-case out",
             format!("{}  ({} bps)", q.other_amount_threshold, q.slippage_bps),
@@ -1107,7 +1162,11 @@ fn render_quote(q: &Quote) -> gpui::AnyElement {
     rows.push(("Route", format!("{} hop(s)", q.route_plan.len())));
 
     let steps = q.route_plan.iter().enumerate().map(|(i, step)| {
-        let label = step.swap_info.label.clone().unwrap_or_else(|| "?".to_string());
+        let label = step
+            .swap_info
+            .label
+            .clone()
+            .unwrap_or_else(|| "?".to_string());
         let pct = step.percent.map(|p| format!("{p}%")).unwrap_or_default();
         div()
             .flex()
@@ -1115,7 +1174,12 @@ fn render_quote(q: &Quote) -> gpui::AnyElement {
             .w_full()
             .py_1()
             .text_sm()
-            .child(div().w(px(28.0)).text_color(rgb(MUTED)).child(format!("{}.", i + 1)))
+            .child(
+                div()
+                    .w(px(28.0))
+                    .text_color(rgb(MUTED))
+                    .child(format!("{}.", i + 1)),
+            )
             .child(div().w(px(140.0)).child(label))
             .child(div().flex_1().text_color(rgb(MUTED)).child(format!(
                 "{} → {}  {}",
@@ -1130,7 +1194,13 @@ fn render_quote(q: &Quote) -> gpui::AnyElement {
         .flex_col()
         .w_full()
         .gap_3()
-        .child(div().flex().flex_col().w_full().children(rows.into_iter().map(kv_row)))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .children(rows.into_iter().map(kv_row)),
+        )
         .child(
             div()
                 .flex()
@@ -1148,9 +1218,7 @@ fn render_outcome(outcome: &data::SwapOutcome) -> gpui::AnyElement {
         SwapOutcome::Confirmed { signature, slot } => {
             (format!("CONFIRMED at slot {slot}"), GREEN, Some(signature))
         }
-        SwapOutcome::Failed { signature, err } => {
-            (format!("FAILED: {err}"), RED, Some(signature))
-        }
+        SwapOutcome::Failed { signature, err } => (format!("FAILED: {err}"), RED, Some(signature)),
         SwapOutcome::Expired { signature } => (
             "EXPIRED (blockhash window passed)".to_string(),
             MUTED,
@@ -1165,7 +1233,12 @@ fn render_outcome(outcome: &data::SwapOutcome) -> gpui::AnyElement {
         .child(div().text_color(rgb(color)).text_sm().child(label));
     if let Some(sig) = sig {
         let url = format!("https://solscan.io/tx/{sig}");
-        col = col.child(div().text_color(rgb(ACCENT)).text_xs().child(copyable(url.clone(), url)));
+        col = col.child(
+            div()
+                .text_color(rgb(ACCENT))
+                .text_xs()
+                .child(copyable(url.clone(), url)),
+        );
     }
     col.into_any_element()
 }

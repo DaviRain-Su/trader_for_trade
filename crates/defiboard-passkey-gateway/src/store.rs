@@ -3,6 +3,7 @@
 //! One keyring entry per session, keyed by `(service, account)`:
 //!   - service = "defiboard"
 //!   - account = "<provider>:<label>"  (e.g. "privy:default")
+//!
 //! Value is a JSON-encoded `Session`.
 
 use crate::provider::ProviderId;

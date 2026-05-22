@@ -27,7 +27,10 @@ fn main() -> anyhow::Result<()> {
     let reread = SessionStore::load(ProviderId::Turnkey, label)?;
     println!("\nAfter:");
     println!("  solana_pubkey: {}", reread.solana_pubkey);
-    println!("  private_key_id (in creds): {}", reread.creds["private_key_id"]);
+    println!(
+        "  private_key_id (in creds): {}",
+        reread.creds["private_key_id"]
+    );
     println!("\nFixed. Re-run `defiboard swap --backend session …`.");
     Ok(())
 }

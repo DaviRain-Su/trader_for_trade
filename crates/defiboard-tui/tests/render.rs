@@ -3,18 +3,10 @@
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
 
-#[path = "../src/app.rs"]
-mod app;
-#[path = "../src/data.rs"]
-mod data;
-#[path = "../src/event.rs"]
-mod event;
-#[path = "../src/ui.rs"]
-mod ui;
-
-use app::{App, LoadState, Tab};
-use data::{PortfolioRow, PortfolioView};
 use defiboard_core::config::Config;
+use defiboard_tui::app::{App, LoadState, Tab};
+use defiboard_tui::data::{PortfolioRow, PortfolioView};
+use defiboard_tui::ui;
 use std::time::Instant;
 
 fn make_app() -> App {
@@ -44,10 +36,7 @@ fn renders_chrome_with_all_tabs() {
     assert!(s.contains("Pools"), "Pools tab present");
     assert!(s.contains("Positions"), "Positions tab present");
     assert!(s.contains("Activity"), "Activity tab present");
-    assert!(
-        s.contains("status:"),
-        "status footer present"
-    );
+    assert!(s.contains("status:"), "status footer present");
 }
 
 #[test]
@@ -87,7 +76,10 @@ fn portfolio_renders_sorted_rows() {
     let s = rendered(120, 30, &app);
     assert!(s.contains("SOL"), "SOL row");
     assert!(s.contains("USDC"), "USDC row");
-    assert!(s.contains("$12345.67") || s.contains("12345.67"), "total shown");
+    assert!(
+        s.contains("$12345.67") || s.contains("12345.67"),
+        "total shown"
+    );
     assert!(s.contains("84.5"), "SOL price shown");
 }
 

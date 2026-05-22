@@ -1,8 +1,6 @@
 //! App state machine + event loop.
 
-use crate::data::{
-    self, ActivityView, PoolDetail, PortfolioView, PositionsView,
-};
+use crate::data::{self, ActivityView, PoolDetail, PortfolioView, PositionsView};
 use crate::event::AppEvent;
 use crate::ui;
 use anyhow::Result;
@@ -125,8 +123,20 @@ impl App {
             self.portfolio = LoadState::Loading;
             self.positions = LoadState::Loading;
             self.activity = LoadState::Loading;
-            data::spawn_portfolio(self.rpc.clone(), self.prices.clone(), owner, tx.clone(), PORTFOLIO_INTERVAL);
-            data::spawn_positions(self.rpc.clone(), self.prices.clone(), owner, tx.clone(), POSITIONS_INTERVAL);
+            data::spawn_portfolio(
+                self.rpc.clone(),
+                self.prices.clone(),
+                owner,
+                tx.clone(),
+                PORTFOLIO_INTERVAL,
+            );
+            data::spawn_positions(
+                self.rpc.clone(),
+                self.prices.clone(),
+                owner,
+                tx.clone(),
+                POSITIONS_INTERVAL,
+            );
             data::spawn_activity(self.rpc.clone(), owner, tx.clone(), ACTIVITY_INTERVAL);
         }
 
@@ -174,25 +184,37 @@ impl App {
                 self.handle_key(k.code, tx);
             }
             AppEvent::PortfolioReady(Ok(v)) => {
-                self.portfolio = LoadState::Ready { data: v, fetched_at: Instant::now() };
+                self.portfolio = LoadState::Ready {
+                    data: v,
+                    fetched_at: Instant::now(),
+                };
             }
             AppEvent::PortfolioReady(Err(e)) => {
                 self.portfolio = LoadState::Error(format!("{e:#}"));
             }
             AppEvent::PositionsReady(Ok(v)) => {
-                self.positions = LoadState::Ready { data: v, fetched_at: Instant::now() };
+                self.positions = LoadState::Ready {
+                    data: v,
+                    fetched_at: Instant::now(),
+                };
             }
             AppEvent::PositionsReady(Err(e)) => {
                 self.positions = LoadState::Error(format!("{e:#}"));
             }
             AppEvent::ActivityReady(Ok(v)) => {
-                self.activity = LoadState::Ready { data: v, fetched_at: Instant::now() };
+                self.activity = LoadState::Ready {
+                    data: v,
+                    fetched_at: Instant::now(),
+                };
             }
             AppEvent::ActivityReady(Err(e)) => {
                 self.activity = LoadState::Error(format!("{e:#}"));
             }
             AppEvent::PoolReady(Ok(v)) => {
-                self.pool_detail = LoadState::Ready { data: v, fetched_at: Instant::now() };
+                self.pool_detail = LoadState::Ready {
+                    data: v,
+                    fetched_at: Instant::now(),
+                };
             }
             AppEvent::PoolReady(Err(e)) => {
                 self.pool_detail = LoadState::Error(format!("{e:#}"));

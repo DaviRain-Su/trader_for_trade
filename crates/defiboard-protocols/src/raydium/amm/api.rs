@@ -100,10 +100,8 @@ pub async fn lookup_pools_by_lp_mints(
                 env.msg.unwrap_or_default()
             ));
         }
-        for opt in env.data {
-            if let Some(p) = opt {
-                out.push(p);
-            }
+        for p in env.data.into_iter().flatten() {
+            out.push(p);
         }
     }
     Ok(out)
@@ -180,7 +178,10 @@ mod tests {
         assert_eq!(pools.len(), 1);
         let p = &pools[0];
         assert_eq!(p.id, "58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2");
-        assert_eq!(p.lp_mint.address, "8HoQnePLqPj4M7PUDzfw8e3Ymdwgc7NLGnaTUapubyvu");
+        assert_eq!(
+            p.lp_mint.address,
+            "8HoQnePLqPj4M7PUDzfw8e3Ymdwgc7NLGnaTUapubyvu"
+        );
         assert_eq!(p.mint_a.symbol.as_deref(), Some("WSOL"));
         assert_eq!(p.mint_b.symbol.as_deref(), Some("USDC"));
         assert_eq!(p.lp_mint.decimals, 9);

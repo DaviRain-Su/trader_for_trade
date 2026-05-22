@@ -1,10 +1,5 @@
 //! defiboard TUI entry — terminal setup + CLI flags.
 
-mod app;
-mod data;
-mod event;
-mod ui;
-
 use anyhow::{Context, Result};
 use clap::Parser;
 use crossterm::terminal::{
@@ -13,7 +8,7 @@ use crossterm::terminal::{
 use crossterm::ExecutableCommand;
 use defiboard_core::config::Config;
 use defiboard_core::model::parse_pubkey;
-use app::Tui;
+use defiboard_tui::app::{self, Tui};
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use std::io;

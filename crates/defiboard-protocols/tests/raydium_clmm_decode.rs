@@ -9,8 +9,7 @@ use defiboard_protocols::raydium::clmm::{
     sqrt_price_x64_to_price, PERSONAL_POSITION_LEN, POOL_STATE_LEN,
 };
 
-const SOL_USDC_POOL: &[u8] =
-    include_bytes!("fixtures/raydium_clmm_sol_usdc_pool.bin");
+const SOL_USDC_POOL: &[u8] = include_bytes!("fixtures/raydium_clmm_sol_usdc_pool.bin");
 const POSITION: &[u8] = include_bytes!("fixtures/raydium_clmm_position.bin");
 
 const WSOL_MINT: &str = "So11111111111111111111111111111111111111112";

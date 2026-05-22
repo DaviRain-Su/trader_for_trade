@@ -67,17 +67,9 @@ pub async fn sign_versioned_transaction(
 
 #[derive(Debug, Clone)]
 pub enum SendStatus {
-    Confirmed {
-        signature: Signature,
-        slot: u64,
-    },
-    Failed {
-        signature: Signature,
-        err: String,
-    },
-    Expired {
-        signature: Signature,
-    },
+    Confirmed { signature: Signature, slot: u64 },
+    Failed { signature: Signature, err: String },
+    Expired { signature: Signature },
 }
 
 /// Send the signed transaction and poll for confirmation until either
@@ -133,11 +125,7 @@ pub async fn send_and_confirm(
         }
 
         // Bail out early if the blockhash has expired.
-        let current_height = rpc
-            .inner()
-            .get_block_height()
-            .await
-            .unwrap_or(u64::MAX);
+        let current_height = rpc.inner().get_block_height().await.unwrap_or(u64::MAX);
         if current_height > last_valid_block_height {
             return Ok(SendStatus::Expired { signature: sig });
         }

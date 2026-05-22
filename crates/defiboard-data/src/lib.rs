@@ -43,7 +43,10 @@ pub async fn fetch_portfolio(
     prices: &PriceSource,
     owner: &Pubkey,
 ) -> Result<PortfolioView> {
-    let snap: WalletSnapshot = rpc.snapshot_wallet(owner).await.context("snapshot wallet")?;
+    let snap: WalletSnapshot = rpc
+        .snapshot_wallet(owner)
+        .await
+        .context("snapshot wallet")?;
 
     let mut mints: Vec<String> = snap.tokens.iter().map(|t| t.mint.clone()).collect();
     mints.push(NATIVE_SOL_MINT.to_string());
@@ -141,11 +144,11 @@ pub async fn fetch_positions(
             let mut pools: HashMap<Pubkey, clmm::ClmmPoolSnapshot> = HashMap::new();
             let mut mints: Vec<String> = Vec::new();
             for p in &clmm_positions {
-                if !pools.contains_key(&p.pool_id) {
+                if let std::collections::hash_map::Entry::Vacant(slot) = pools.entry(p.pool_id) {
                     if let Ok(snap) = clmm::fetch_pool(rpc, &p.pool_id).await {
                         mints.push(snap.token_mint_0.to_string());
                         mints.push(snap.token_mint_1.to_string());
-                        pools.insert(p.pool_id, snap);
+                        slot.insert(snap);
                     }
                 }
             }
@@ -156,8 +159,14 @@ pub async fn fetch_positions(
                 };
                 let a0_ui = p.amount_0_raw as f64 / 10f64.powi(pool.decimals_0 as i32);
                 let a1_ui = p.amount_1_raw as f64 / 10f64.powi(pool.decimals_1 as i32);
-                let p0 = usd.get(&pool.token_mint_0.to_string()).copied().unwrap_or(0.0);
-                let p1 = usd.get(&pool.token_mint_1.to_string()).copied().unwrap_or(0.0);
+                let p0 = usd
+                    .get(&pool.token_mint_0.to_string())
+                    .copied()
+                    .unwrap_or(0.0);
+                let p1 = usd
+                    .get(&pool.token_mint_1.to_string())
+                    .copied()
+                    .unwrap_or(0.0);
                 let v = a0_ui * p0 + a1_ui * p1;
                 total += v;
                 rows.push(PositionRow {
@@ -198,7 +207,10 @@ pub async fn fetch_positions(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
-    Ok(PositionsView { total_usd: total, rows })
+    Ok(PositionsView {
+        total_usd: total,
+        rows,
+    })
 }
 
 // --------- Activity ----------------------------------------------------------
@@ -274,7 +286,10 @@ pub async fn fetch_pool_detail(
     if let Ok(s) = amm::fetch_pool(rpc, addr).await {
         let m0 = s.coin_mint.to_string();
         let m1 = s.pc_mint.to_string();
-        let usd = prices.prices_usd(&[m0.clone(), m1.clone()]).await.unwrap_or_default();
+        let usd = prices
+            .prices_usd(&[m0.clone(), m1.clone()])
+            .await
+            .unwrap_or_default();
         let p0 = usd.get(&m0).copied().unwrap_or(0.0);
         let p1 = usd.get(&m1).copied().unwrap_or(0.0);
         let v0 = s.reserves.coin_ui() * p0;
@@ -289,7 +304,9 @@ pub async fn fetch_pool_detail(
             tvl_usd: v0 + v1,
         });
     }
-    let s = clmm::fetch_pool(rpc, addr).await.context("not a Raydium AMM or CLMM pool")?;
+    let s = clmm::fetch_pool(rpc, addr)
+        .await
+        .context("not a Raydium AMM or CLMM pool")?;
     Ok(PoolDetail::Clmm {
         pool: addr.to_string(),
         token_0: s.token_mint_0.to_string(),
@@ -313,7 +330,11 @@ pub enum SwapOutcome {
 /// Build the swap tx for `quote`, sign it with `wallet`, broadcast, and wait
 /// for confirmation. This MOVES FUNDS — callers must gate it behind explicit
 /// user confirmation.
-pub async fn execute_swap(rpc: &DefiboardRpc, wallet: &Wallet, quote: &Quote) -> Result<SwapOutcome> {
+pub async fn execute_swap(
+    rpc: &DefiboardRpc,
+    wallet: &Wallet,
+    quote: &Quote,
+) -> Result<SwapOutcome> {
     let signer = match wallet {
         Wallet::Signing(s) => s.clone(),
         Wallet::Watch(_) => anyhow::bail!("watch-only wallet cannot sign"),

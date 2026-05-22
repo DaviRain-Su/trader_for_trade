@@ -119,13 +119,9 @@ impl Provider for TurnkeyBrowserProvider {
         Ok(u)
     }
 
-    async fn handle_post_callback(
-        &self,
-        req: &LoginRequest,
-        body: &Value,
-    ) -> Result<AuthResult> {
-        let parsed: TurnkeyCallbackBody = serde_json::from_value(body.clone())
-            .context("decode turnkey callback body")?;
+    async fn handle_post_callback(&self, req: &LoginRequest, body: &Value) -> Result<AuthResult> {
+        let parsed: TurnkeyCallbackBody =
+            serde_json::from_value(body.clone()).context("decode turnkey callback body")?;
 
         if parsed.session.api_public_key.trim().is_empty()
             || parsed.session.api_private_key.trim().is_empty()
@@ -252,7 +248,10 @@ mod tests {
             }
         });
         let r = p.handle_post_callback(&req(), &body).await.expect("ok");
-        assert_eq!(r.session.solana_pubkey, "8uAPC2UxiBjKmUksVVwUA6q4RctiXkgSAsovBR39cd1i");
+        assert_eq!(
+            r.session.solana_pubkey,
+            "8uAPC2UxiBjKmUksVVwUA6q4RctiXkgSAsovBR39cd1i"
+        );
         let c = &r.session.creds;
         assert_eq!(c["organization_id"], "SUB-ORG-X");
         assert_eq!(c["private_key_id"], "PK-UUID");

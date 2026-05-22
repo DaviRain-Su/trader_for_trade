@@ -4,8 +4,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, Error)]
 pub enum Error {
+    // Boxed: `client_error::Error` is large and would otherwise bloat every
+    // `Result<_, Error>` in the crate.
     #[error("RPC error: {0}")]
-    Rpc(#[from] solana_rpc_client_api::client_error::Error),
+    Rpc(Box<solana_rpc_client_api::client_error::Error>),
 
     #[error("invalid pubkey: {0}")]
     InvalidPubkey(String),
@@ -21,4 +23,10 @@ pub enum Error {
 
     #[error("other: {0}")]
     Other(#[from] anyhow::Error),
+}
+
+impl From<solana_rpc_client_api::client_error::Error> for Error {
+    fn from(e: solana_rpc_client_api::client_error::Error) -> Self {
+        Error::Rpc(Box::new(e))
+    }
 }

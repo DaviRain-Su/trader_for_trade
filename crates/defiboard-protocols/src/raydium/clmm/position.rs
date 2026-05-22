@@ -74,6 +74,9 @@ mod tests {
     #[test]
     fn struct_sizes() {
         assert_eq!(size_of::<PositionRewardInfo>(), 24);
-        assert_eq!(size_of::<PersonalPositionState>(), PERSONAL_POSITION_BODY_LEN);
+        assert_eq!(
+            size_of::<PersonalPositionState>(),
+            PERSONAL_POSITION_BODY_LEN
+        );
     }
 }

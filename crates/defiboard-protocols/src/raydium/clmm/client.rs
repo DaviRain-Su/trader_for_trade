@@ -107,10 +107,7 @@ pub async fn find_positions_for_wallet(
             Some(v) => v,
             None => continue,
         };
-        let mint_str = info
-            .get("mint")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let mint_str = info.get("mint").and_then(Value::as_str).unwrap_or_default();
         let amount_str = info
             .get("tokenAmount")
             .and_then(|v| v.get("amount"))
@@ -144,7 +141,9 @@ pub async fn find_positions_for_wallet(
             if acc.owner != CLMM_PROGRAM_ID {
                 continue;
             }
-            let Ok(p) = decode_personal_position(&acc.data) else { continue };
+            let Ok(p) = decode_personal_position(&acc.data) else {
+                continue;
+            };
             positions.push(*p);
             position_pubkeys.push(*pda);
         }
@@ -158,13 +157,14 @@ pub async fn find_positions_for_wallet(
     let mut pool_ids: Vec<Pubkey> = positions.iter().map(|p| p.pool_id()).collect();
     pool_ids.sort();
     pool_ids.dedup();
-    let mut pools: std::collections::HashMap<Pubkey, PoolState> =
-        std::collections::HashMap::new();
+    let mut pools: std::collections::HashMap<Pubkey, PoolState> = std::collections::HashMap::new();
     for chunk in pool_ids.chunks(100) {
         let fetched = rpc.inner().get_multiple_accounts(chunk).await?;
         for (acc_opt, pool) in fetched.into_iter().zip(chunk.iter()) {
             let Some(acc) = acc_opt else { continue };
-            let Ok(p) = decode_pool_state(&acc.data) else { continue };
+            let Ok(p) = decode_pool_state(&acc.data) else {
+                continue;
+            };
             pools.insert(*pool, *p);
         }
     }

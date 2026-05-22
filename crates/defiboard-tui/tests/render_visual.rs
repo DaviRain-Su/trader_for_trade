@@ -3,21 +3,13 @@
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
 
-#[path = "../src/app.rs"]
-mod app;
-#[path = "../src/data.rs"]
-mod data;
-#[path = "../src/event.rs"]
-mod event;
-#[path = "../src/ui.rs"]
-mod ui;
-
-use app::{App, LoadState, Tab};
-use data::{
-    ActivityRow, ActivityView, PortfolioRow, PortfolioView, PositionRow, PositionsView,
-};
 use defiboard_core::config::Config;
 use defiboard_data::PositionKind;
+use defiboard_tui::app::{App, LoadState, Tab};
+use defiboard_tui::data::{
+    ActivityRow, ActivityView, PortfolioRow, PortfolioView, PositionRow, PositionsView,
+};
+use defiboard_tui::ui;
 use std::time::Instant;
 
 fn dump(width: u16, height: u16, app: &App) -> String {
