@@ -62,8 +62,19 @@ fn render_footer(f: &mut Frame, app: &App, area: Rect) {
         .constraints([Constraint::Length(1), Constraint::Length(1)])
         .split(area);
 
-    let status = Paragraph::new(format!("status: {}", app.status))
-        .style(Style::default().fg(Color::DarkGray));
+    let secs = app.started_at.elapsed().as_secs();
+    let up = if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m", secs / 60)
+    } else {
+        format!("{}h", secs / 3600)
+    };
+    let status = Paragraph::new(format!(
+        "status: {}   ·   rpc: {}   ·   up: {}",
+        app.status, app.rpc_url, up
+    ))
+    .style(Style::default().fg(Color::DarkGray));
     f.render_widget(status, layout[0]);
 
     let keys = match app.current_tab {
