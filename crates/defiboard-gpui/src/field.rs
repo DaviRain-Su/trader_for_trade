@@ -21,6 +21,18 @@ impl TextField {
         }
     }
 
+    pub fn prefilled(
+        focus: FocusHandle,
+        placeholder: impl Into<SharedString>,
+        content: impl Into<String>,
+    ) -> Self {
+        Self {
+            focus,
+            content: content.into(),
+            placeholder: placeholder.into(),
+        }
+    }
+
     /// Apply a key event. Returns `true` when Enter was pressed so the caller
     /// can submit.
     pub fn on_key(&mut self, ev: &KeyDownEvent) -> bool {

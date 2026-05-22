@@ -84,6 +84,7 @@ enum FieldId {
     SwapIn,
     SwapOut,
     SwapAmount,
+    SwapSlippage,
 }
 
 pub struct Dashboard {
@@ -101,6 +102,7 @@ pub struct Dashboard {
     swap_in: TextField,
     swap_out: TextField,
     swap_amount: TextField,
+    swap_slippage: TextField,
     quote: Load<Quote>,
     signing_wallet: Option<Wallet>,
     swap_exec: SwapExec,
@@ -129,6 +131,7 @@ impl Dashboard {
             swap_in: TextField::new(cx.focus_handle(), "input mint (e.g. So111…1112 for SOL)"),
             swap_out: TextField::new(cx.focus_handle(), "output mint"),
             swap_amount: TextField::new(cx.focus_handle(), "amount in atomic units"),
+            swap_slippage: TextField::prefilled(cx.focus_handle(), "bps", "50"),
             quote: Load::Idle,
             signing_wallet,
             swap_exec: SwapExec::Idle,
@@ -548,6 +551,7 @@ impl Dashboard {
             FieldId::SwapIn => &self.swap_in,
             FieldId::SwapOut => &self.swap_out,
             FieldId::SwapAmount => &self.swap_amount,
+            FieldId::SwapSlippage => &self.swap_slippage,
         }
     }
 
@@ -557,13 +561,17 @@ impl Dashboard {
             FieldId::SwapIn => &mut self.swap_in,
             FieldId::SwapOut => &mut self.swap_out,
             FieldId::SwapAmount => &mut self.swap_amount,
+            FieldId::SwapSlippage => &mut self.swap_slippage,
         }
     }
 
     fn on_field_submit(&mut self, id: FieldId, cx: &mut Context<Self>) {
         match id {
             FieldId::Pool => self.submit_pool(cx),
-            FieldId::SwapIn | FieldId::SwapOut | FieldId::SwapAmount => self.submit_quote(cx),
+            FieldId::SwapIn
+            | FieldId::SwapOut
+            | FieldId::SwapAmount
+            | FieldId::SwapSlippage => self.submit_quote(cx),
         }
     }
 
@@ -650,6 +658,10 @@ impl Dashboard {
                 "Amount",
                 self.render_input(FieldId::SwapAmount, "swap-amount", window, cx),
             ))
+            .child(swap_row(
+                "Slippage",
+                self.render_input(FieldId::SwapSlippage, "swap-slippage", window, cx),
+            ))
             .child(
                 div().flex().flex_row().justify_end().w_full().child(action_button(
                     "swap-quote",
@@ -667,7 +679,7 @@ impl Dashboard {
             .gap_3()
             .child(form)
             .child(div().text_color(rgb(MUTED)).text_xs().child(
-                "Jupiter quote at 50 bps slippage. Amount is in atomic units.",
+                "Jupiter quote. Amount is in atomic units; slippage in bps (50 = 0.5%).",
             ))
             .child(self.render_load(&self.quote, "Fill the form and get a quote.", render_quote))
             .child(self.render_swap_exec(cx))
@@ -764,10 +776,12 @@ impl Dashboard {
                 return;
             }
         };
+        // Blank/invalid slippage falls back to 50 bps.
+        let slippage_bps: u32 = self.swap_slippage.content.trim().parse().unwrap_or(50);
         self.quote = Load::Loading;
         self.load_into(
             cx,
-            async move { defiboard_swap::fetch_quote(&input, &output, amount, 50).await },
+            async move { defiboard_swap::fetch_quote(&input, &output, amount, slippage_bps).await },
             |this, s| this.quote = s,
         );
     }
