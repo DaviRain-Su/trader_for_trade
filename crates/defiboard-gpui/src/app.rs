@@ -7,15 +7,18 @@
 //! future, pollable on any executor (see `load_into`).
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::data::{self, ActivityView, PoolDetail, PortfolioView, PositionsView};
 use crate::field::TextField;
 use defiboard_core::rpc::DefiboardRpc;
 use defiboard_prices::PriceSource;
-use gpui::{div, prelude::*, px, rgb, Context, MouseButton, SharedString, Window};
+use gpui::{div, prelude::*, px, rgb, Context, MouseButton, SharedString, Timer, Window};
 use solana_sdk::pubkey::Pubkey;
 use tokio::runtime::Handle;
+
+/// How often loaded wallet tabs auto-refresh.
+const AUTO_REFRESH: Duration = Duration::from_secs(20);
 
 const BG: u32 = 0x0d1117;
 const PANEL: u32 = 0x161b22;
@@ -90,8 +93,36 @@ impl Dashboard {
         };
         if this.wallet.is_some() {
             this.load_tab(Tab::Portfolio, cx);
+            this.start_auto_refresh(cx);
         }
         this
+    }
+
+    /// Periodically re-fetch any wallet tab that has already loaded once.
+    fn start_auto_refresh(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| loop {
+            Timer::after(AUTO_REFRESH).await;
+            if this.update(cx, |this, cx| this.refresh_loaded(cx)).is_err() {
+                break; // view dropped
+            }
+        })
+        .detach();
+    }
+
+    fn refresh_loaded(&mut self, cx: &mut Context<Self>) {
+        if self.wallet.is_none() {
+            return;
+        }
+        // Skip Idle (never opened) and in-flight Loading tabs.
+        if matches!(self.portfolio, Load::Ready(_) | Load::Error(_)) {
+            self.load_tab(Tab::Portfolio, cx);
+        }
+        if matches!(self.positions, Load::Ready(_) | Load::Error(_)) {
+            self.load_tab(Tab::Positions, cx);
+        }
+        if matches!(self.activity, Load::Ready(_) | Load::Error(_)) {
+            self.load_tab(Tab::Activity, cx);
+        }
     }
 
     /// Spawn `fut` on the Tokio runtime and feed its result back into `set`
