@@ -64,6 +64,11 @@ struct Cli {
     #[arg(long, global = true)]
     config: Option<PathBuf>,
 
+    /// Emit machine-readable JSON instead of formatted tables (balance,
+    /// amm-positions, clmm-positions).
+    #[arg(long, global = true)]
+    json: bool,
+
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -158,15 +163,16 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
+    let json = cli.json;
     let cfg = Config::load_or_default(cli.config.as_deref())
         .context("loading config")?;
 
     match cli.cmd {
-        Cmd::Balance { address } => cmd_balance(cfg, &address).await,
+        Cmd::Balance { address } => cmd_balance(cfg, &address, json).await,
         Cmd::Pool { address } => cmd_pool(cfg, &address).await,
         Cmd::ClmmPool { address } => cmd_clmm_pool(cfg, &address).await,
-        Cmd::ClmmPositions { address } => cmd_clmm_positions(cfg, &address).await,
-        Cmd::AmmPositions { address } => cmd_amm_positions(cfg, &address).await,
+        Cmd::ClmmPositions { address } => cmd_clmm_positions(cfg, &address, json).await,
+        Cmd::AmmPositions { address } => cmd_amm_positions(cfg, &address, json).await,
         Cmd::Quote {
             input_mint,
             output_mint,
@@ -211,7 +217,25 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn cmd_balance(cfg: Config, address: &str) -> Result<()> {
+#[derive(serde::Serialize)]
+struct TokenJson {
+    mint: String,
+    ui_amount: f64,
+    price_usd: f64,
+    value_usd: f64,
+}
+
+#[derive(serde::Serialize)]
+struct BalanceJson {
+    wallet: String,
+    sol_ui: f64,
+    sol_price_usd: f64,
+    sol_value_usd: f64,
+    total_usd: f64,
+    tokens: Vec<TokenJson>,
+}
+
+async fn cmd_balance(cfg: Config, address: &str, json: bool) -> Result<()> {
     let owner = parse_pubkey(address)?;
     info!(rpc = %cfg.rpc.http_url, "connecting");
     let rpc = DefiboardRpc::new(cfg.rpc.http_url.clone());
@@ -233,26 +257,42 @@ async fn cmd_balance(cfg: Config, address: &str) -> Result<()> {
     let sol_price = usd.get(sol_mint).copied().unwrap_or(0.0);
     let sol_value = snap.sol_ui() * sol_price;
 
-    println!("Wallet: {}", snap.owner);
-    println!(
-        "  SOL: {:>16.6}  ${:>12.2}",
-        snap.sol_ui(),
-        sol_value
-    );
+    let tokens: Vec<TokenJson> = snap
+        .tokens
+        .iter()
+        .map(|t| {
+            let price = usd.get(&t.mint).copied().unwrap_or(0.0);
+            TokenJson {
+                mint: t.mint.clone(),
+                ui_amount: t.ui_amount,
+                price_usd: price,
+                value_usd: t.ui_amount * price,
+            }
+        })
+        .collect();
+    let total = sol_value + tokens.iter().map(|t| t.value_usd).sum::<f64>();
 
-    let mut total = sol_value;
-    for t in &snap.tokens {
-        let price = usd.get(&t.mint).copied().unwrap_or(0.0);
-        let value = t.ui_amount * price;
-        total += value;
-        let short = if t.mint.len() > 12 {
-            format!("{}...{}", &t.mint[..6], &t.mint[t.mint.len() - 4..])
-        } else {
-            t.mint.clone()
+    if json {
+        let out = BalanceJson {
+            wallet: snap.owner.clone(),
+            sol_ui: snap.sol_ui(),
+            sol_price_usd: sol_price,
+            sol_value_usd: sol_value,
+            total_usd: total,
+            tokens,
         };
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
+
+    println!("Wallet: {}", snap.owner);
+    println!("  SOL: {:>16.6}  ${:>12.2}", snap.sol_ui(), sol_value);
+    for t in &tokens {
         println!(
             "  {:<16} {:>16.6}  ${:>12.2}",
-            short, t.ui_amount, value
+            short(&t.mint),
+            t.ui_amount,
+            t.value_usd
         );
     }
     println!("  {:<16} {:>16}  ${:>12.2}", "TOTAL", "", total);
@@ -296,7 +336,20 @@ async fn cmd_clmm_pool(cfg: Config, address: &str) -> Result<()> {
     Ok(())
 }
 
-async fn cmd_amm_positions(cfg: Config, address: &str) -> Result<()> {
+#[derive(serde::Serialize)]
+struct AmmPositionJson {
+    pool_id: String,
+    pair: String,
+    value_usd: f64,
+    user_lp_amount: f64,
+    user_share_pct: f64,
+    amount_a: f64,
+    amount_b: f64,
+    symbol_a: Option<String>,
+    symbol_b: Option<String>,
+}
+
+async fn cmd_amm_positions(cfg: Config, address: &str, json: bool) -> Result<()> {
     let owner = parse_pubkey(address)?;
     info!(rpc = %cfg.rpc.http_url, "connecting");
     let rpc = DefiboardRpc::new(cfg.rpc.http_url.clone());
@@ -304,6 +357,31 @@ async fn cmd_amm_positions(cfg: Config, address: &str) -> Result<()> {
     let view = amm::find_amm_positions(&rpc, &owner)
         .await
         .context("find AMM positions")?;
+
+    if json {
+        let positions: Vec<AmmPositionJson> = view
+            .positions
+            .iter()
+            .map(|p| AmmPositionJson {
+                pool_id: p.pool_id.clone(),
+                pair: p.pair_label.clone(),
+                value_usd: p.value_usd,
+                user_lp_amount: p.user_lp_amount,
+                user_share_pct: p.user_share * 100.0,
+                amount_a: p.user_amount_a,
+                amount_b: p.user_amount_b,
+                symbol_a: p.mint_a_symbol.clone(),
+                symbol_b: p.mint_b_symbol.clone(),
+            })
+            .collect();
+        let out = serde_json::json!({
+            "owner": view.owner,
+            "total_usd": view.total_usd,
+            "positions": positions,
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
 
     if view.positions.is_empty() {
         println!("No Raydium AMM positions for {}", view.owner);
@@ -337,7 +415,22 @@ async fn cmd_amm_positions(cfg: Config, address: &str) -> Result<()> {
     Ok(())
 }
 
-async fn cmd_clmm_positions(cfg: Config, address: &str) -> Result<()> {
+#[derive(serde::Serialize)]
+struct ClmmPositionJson {
+    pool_id: String,
+    tick_lower: i32,
+    tick_upper: i32,
+    in_range: bool,
+    amount_0: f64,
+    amount_1: f64,
+    value_0_usd: f64,
+    value_1_usd: f64,
+    value_usd: f64,
+    fees_owed_0: u64,
+    fees_owed_1: u64,
+}
+
+async fn cmd_clmm_positions(cfg: Config, address: &str, json: bool) -> Result<()> {
     let owner = parse_pubkey(address)?;
     info!(rpc = %cfg.rpc.http_url, "connecting");
     let rpc = DefiboardRpc::new(cfg.rpc.http_url.clone());
@@ -345,11 +438,6 @@ async fn cmd_clmm_positions(cfg: Config, address: &str) -> Result<()> {
     let positions = clmm::find_positions_for_wallet(&rpc, &owner)
         .await
         .context("find positions")?;
-
-    if positions.is_empty() {
-        println!("No Raydium CLMM positions found for {owner}");
-        return Ok(());
-    }
 
     let mut mints = Vec::new();
     let mut pool_states = std::collections::HashMap::new();
@@ -365,41 +453,68 @@ async fn cmd_clmm_positions(cfg: Config, address: &str) -> Result<()> {
     let prices = PriceSource::new();
     let usd = prices.prices_usd(&mints).await.unwrap_or_default();
 
-    println!("Raydium CLMM positions for {owner} ({} found)", positions.len());
-    println!();
-    let mut total = 0.0f64;
+    let mut rows: Vec<ClmmPositionJson> = Vec::new();
     for p in &positions {
-        let pool = match pool_states.get(&p.pool_id) {
-            Some(p) => p,
-            None => continue,
+        let Some(pool) = pool_states.get(&p.pool_id) else {
+            continue;
         };
-        let m0 = pool.token_mint_0.to_string();
-        let m1 = pool.token_mint_1.to_string();
-        let p0 = usd.get(&m0).copied().unwrap_or(0.0);
-        let p1 = usd.get(&m1).copied().unwrap_or(0.0);
+        let p0 = usd.get(&pool.token_mint_0.to_string()).copied().unwrap_or(0.0);
+        let p1 = usd.get(&pool.token_mint_1.to_string()).copied().unwrap_or(0.0);
         let a0_ui = p.amount_0_raw as f64 / 10f64.powi(pool.decimals_0 as i32);
         let a1_ui = p.amount_1_raw as f64 / 10f64.powi(pool.decimals_1 as i32);
         let v0 = a0_ui * p0;
         let v1 = a1_ui * p1;
-        let v = v0 + v1;
-        total += v;
-        let range_marker = if p.in_range { "✓" } else { "✗" };
+        rows.push(ClmmPositionJson {
+            pool_id: p.pool_id.to_string(),
+            tick_lower: p.tick_lower,
+            tick_upper: p.tick_upper,
+            in_range: p.in_range,
+            amount_0: a0_ui,
+            amount_1: a1_ui,
+            value_0_usd: v0,
+            value_1_usd: v1,
+            value_usd: v0 + v1,
+            fees_owed_0: p.token_fees_owed_0,
+            fees_owed_1: p.token_fees_owed_1,
+        });
+    }
+    let total: f64 = rows.iter().map(|r| r.value_usd).sum();
+
+    if json {
+        let out = serde_json::json!({
+            "owner": owner.to_string(),
+            "total_usd": total,
+            "positions": rows,
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
+
+    if rows.is_empty() {
+        println!("No Raydium CLMM positions found for {owner}");
+        return Ok(());
+    }
+
+    println!("Raydium CLMM positions for {owner} ({} found)", rows.len());
+    println!();
+    for r in &rows {
+        let range_marker = if r.in_range { "✓" } else { "✗" };
         println!(
             "  pool {}  ticks [{}, {}]  in_range={}  ${:.2}",
-            short(&p.pool_id.to_string()),
-            p.tick_lower,
-            p.tick_upper,
+            short(&r.pool_id),
+            r.tick_lower,
+            r.tick_upper,
             range_marker,
-            v
+            r.value_usd
         );
         println!(
             "    token_0: {:>16.6}  ${:>10.2}    token_1: {:>16.6}  ${:>10.2}",
-            a0_ui, v0, a1_ui, v1
+            r.amount_0, r.value_0_usd, r.amount_1, r.value_1_usd
         );
-        if p.token_fees_owed_0 > 0 || p.token_fees_owed_1 > 0 {
+        if r.fees_owed_0 > 0 || r.fees_owed_1 > 0 {
             println!(
                 "    unclaimed fees: t0 {}  t1 {}",
-                p.token_fees_owed_0, p.token_fees_owed_1
+                r.fees_owed_0, r.fees_owed_1
             );
         }
     }

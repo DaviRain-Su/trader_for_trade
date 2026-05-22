@@ -2101,6 +2101,7 @@ dependencies = [
  "defiboard-protocols",
  "defiboard-swap",
  "defiboard-wallet",
+ "serde",
  "serde_json",
  "solana-sdk",
  "tokio",
