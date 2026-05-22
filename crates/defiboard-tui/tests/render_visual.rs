@@ -17,6 +17,7 @@ use data::{
     ActivityRow, ActivityView, PortfolioRow, PortfolioView, PositionRow, PositionsView,
 };
 use defiboard_core::config::Config;
+use defiboard_data::PositionKind;
 use std::time::Instant;
 
 fn dump(width: u16, height: u16, app: &App) -> String {
@@ -71,11 +72,10 @@ fn snapshot_all_tabs() {
     };
     app.positions = LoadState::Ready {
         data: PositionsView {
-            owner: "H8sMJSCQ…3WjS".to_string(),
             total_usd: 4280.13 + 42041.34,
             rows: vec![
                 PositionRow {
-                    kind: data::PositionKind::Clmm,
+                    kind: PositionKind::Clmm,
                     pool: "8sLbNZ…wxj".to_string(),
                     pair: "SOL / USDC".to_string(),
                     range: Some((-25000, -24000, true)),
@@ -84,7 +84,7 @@ fn snapshot_all_tabs() {
                     value_usd: 4280.13,
                 },
                 PositionRow {
-                    kind: data::PositionKind::Amm,
+                    kind: PositionKind::Amm,
                     pool: "58oQCh…YQo2".to_string(),
                     pair: "WSOL-USDC".to_string(),
                     range: None,
@@ -98,7 +98,6 @@ fn snapshot_all_tabs() {
     };
     app.activity = LoadState::Ready {
         data: ActivityView {
-            owner: "H8sM…3WjS".to_string(),
             rows: vec![
                 ActivityRow {
                     signature: "4y5z2K7T3VQRr3sM2N1AmN1xzybapC8G4wEGGkZwy".into(),

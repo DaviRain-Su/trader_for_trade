@@ -2134,20 +2134,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "defiboard-data"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "defiboard-core",
+ "defiboard-prices",
+ "defiboard-protocols",
+ "defiboard-swap",
+ "defiboard-wallet",
+ "solana-rpc-client",
+ "solana-sdk",
+ "tokio",
+]
+
+[[package]]
 name = "defiboard-gpui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
  "defiboard-core",
+ "defiboard-data",
  "defiboard-prices",
- "defiboard-protocols",
  "defiboard-swap",
  "defiboard-wallet",
  "futures",
  "gpui",
- "solana-keychain",
- "solana-rpc-client",
  "solana-sdk",
  "tokio",
  "tracing",
@@ -2245,13 +2258,10 @@ dependencies = [
  "clap",
  "crossterm 0.28.1",
  "defiboard-core",
+ "defiboard-data",
  "defiboard-prices",
- "defiboard-protocols",
- "defiboard-wallet",
  "futures",
  "ratatui",
- "solana-rpc-client",
- "solana-rpc-client-api",
  "solana-sdk",
  "tokio",
  "tracing",

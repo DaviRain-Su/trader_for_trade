@@ -10,8 +10,8 @@ path = "src/main.rs"
 
 [dependencies]
 defiboard-core.workspace = true
+defiboard-data.workspace = true
 defiboard-prices.workspace = true
-defiboard-protocols.workspace = true
 defiboard-swap.workspace = true
 defiboard-wallet.workspace = true
 
@@ -20,8 +20,6 @@ defiboard-wallet.workspace = true
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 
 solana-sdk.workspace = true
-solana-rpc-client.workspace = true
-solana-keychain.workspace = true
 tokio.workspace = true
 futures.workspace = true
 anyhow.workspace = true

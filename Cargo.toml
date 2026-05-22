@@ -12,6 +12,7 @@ repository = "https://github.com/davirian/defiboard"
 [workspace.dependencies]
 # Internal
 defiboard-core = { path = "crates/defiboard-core" }
+defiboard-data = { path = "crates/defiboard-data" }
 defiboard-protocols = { path = "crates/defiboard-protocols" }
 defiboard-wallet = { path = "crates/defiboard-wallet" }
 defiboard-prices = { path = "crates/defiboard-prices" }

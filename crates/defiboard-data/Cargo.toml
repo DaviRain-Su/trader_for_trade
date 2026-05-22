@@ -1,0 +1,20 @@
+[package]
+name = "defiboard-data"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Framework-agnostic data layer: domain views + async fetchers shared by the
+# TUI and GUI front-ends. No UI or runtime-loop coupling.
+
+[dependencies]
+defiboard-core.workspace = true
+defiboard-prices.workspace = true
+defiboard-protocols.workspace = true
+defiboard-swap.workspace = true
+defiboard-wallet.workspace = true
+
+solana-sdk.workspace = true
+solana-rpc-client.workspace = true
+tokio.workspace = true
+anyhow.workspace = true

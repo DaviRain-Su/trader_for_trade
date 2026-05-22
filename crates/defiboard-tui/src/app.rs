@@ -260,7 +260,7 @@ impl App {
         let prices = self.prices.clone();
         let tx = tx.clone();
         tokio::spawn(async move {
-            let res = data::fetch_pool_detail(rpc, prices, addr).await;
+            let res = data::fetch_pool_detail(&rpc, &prices, &addr).await;
             let _ = tx.send(AppEvent::PoolReady(res));
         });
     }

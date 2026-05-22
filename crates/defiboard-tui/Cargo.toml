@@ -10,13 +10,10 @@ path = "src/main.rs"
 
 [dependencies]
 defiboard-core.workspace = true
-defiboard-wallet.workspace = true
+defiboard-data.workspace = true
 defiboard-prices.workspace = true
-defiboard-protocols.workspace = true
 
 solana-sdk.workspace = true
-solana-rpc-client.workspace = true
-solana-rpc-client-api.workspace = true
 
 ratatui.workspace = true
 crossterm.workspace = true
